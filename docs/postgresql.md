@@ -226,7 +226,7 @@ PostgreSQL does (`shared.SyntaxPostgres`):
 - a `--` comment ends at a line feed or a carriage return;
 - `E'…'` strings honour backslash escapes, including the segments a string
   continues into across a newline;
-- a plain `'…'` literal honours only a doubled quote, unless the session has
+- a plain `'…'` literal honors only a doubled quote, unless the session has
   turned `standard_conforming_strings` off. A literal whose end depends on
   that setting (a backslash before a quote) is **ambiguous**.
 

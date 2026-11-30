@@ -178,7 +178,7 @@ func TestCheckSQLReadable_FailsClosed(t *testing.T) {
 		{SyntaxMSSQL, "SELECT 1 /* /* */", ErrStatementNotFullyRead},
 		{SyntaxMSSQL, "SELECT 1 -- x\rDELETE FROM t", ErrStatementAmbiguous},
 	} {
-		assert.ErrorIs(t, CheckSQLReadable(tc.sql, tc.syntax), tc.want, "%q", tc.sql)
+		require.ErrorIs(t, CheckSQLReadable(tc.sql, tc.syntax), tc.want, "%q", tc.sql)
 	}
 
 	// The servers report the same statements as errors, so nothing is lost by

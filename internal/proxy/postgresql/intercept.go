@@ -129,15 +129,8 @@ func (s *Session) validateStatement(sqlText string) error {
 		return ErrPasswordChangeNotAllowed
 	}
 
-	// Fail closed on text the PostgreSQL lexer cannot read with one meaning: an
-	// unterminated dollar quote or nested comment, or a plain literal whose end
-	// depends on standard_conforming_strings. Every check below matches text, and
-	// the raw text is what a comment-based evasion relies on. A session with
-	// nothing to match forwards the statement (it is logged as sent).
-	if s.matchesText() {
-		if err := shared.CheckSQLReadable(sqlText, shared.SyntaxPostgres); err != nil {
-			return err
-		}
+	if err := s.checkReadable(sqlText); err != nil {
+		return err
 	}
 
 	// Control: read_only bypass prevention
@@ -191,11 +184,21 @@ func (s *Session) validateStatement(sqlText string) error {
 	return nil
 }
 
-// matchesText reports whether anything on this session matches statement text:
-// a statement control, a pinned statement_timeout, or an approval pattern.
-func (s *Session) matchesText() bool {
-	return s.grant.IsReadOnly() || s.grant.ShouldBlockDDL() || s.grant.ShouldBlockCopy() ||
-		s.statementLimit > 0 || s.approvalGate.Active()
+// checkReadable fails closed on text the PostgreSQL lexer cannot read with one
+// meaning: an unterminated dollar quote or nested comment, or a plain literal
+// whose end depends on standard_conforming_strings. Every check validateStatement
+// runs matches text, and the raw text is what a comment-based evasion relies on.
+//
+// Only when something on this session matches statement text — a statement
+// control, a pinned statement_timeout, an approval pattern. A session with
+// nothing to match forwards the statement (it is logged as sent).
+func (s *Session) checkReadable(sqlText string) error {
+	if !s.grant.IsReadOnly() && !s.grant.ShouldBlockDDL() && !s.grant.ShouldBlockCopy() &&
+		s.statementLimit <= 0 && !s.approvalGate.Active() {
+		return nil
+	}
+
+	return shared.CheckSQLReadable(sqlText, shared.SyntaxPostgres)
 }
 
 // anyStatement reports whether pred holds for the text or for any statement of

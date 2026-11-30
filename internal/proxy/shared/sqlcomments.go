@@ -32,7 +32,7 @@ const (
 	SyntaxOracle SQLSyntax = iota
 	// SyntaxPostgres is PostgreSQL: `/* … */` comments nest, `--` ends at `\n`
 	// or `\r`, dollar-quoted strings (`$$…$$`, `$tag$…$tag$`) are opaque,
-	// `E'…'` honours backslash escapes, and a plain `'…'` literal whose end
+	// `E'…'` honors backslash escapes, and a plain `'…'` literal whose end
 	// depends on standard_conforming_strings is ambiguous (fails closed).
 	SyntaxPostgres
 	// SyntaxMSSQL is SQL Server: `/* … */` comments nest, `[…]` identifiers
@@ -329,14 +329,14 @@ func runErr(ok bool) error {
 // lexPostgresRun is lexVerbatimRun for PostgreSQL.
 //
 //   - `$tag$ … $tag$` is a dollar-quoted string, opaque to the end tag.
-//   - `E'…'` honours backslash escapes, and so does every segment it continues
+//   - `E'…'` honors backslash escapes, and so does every segment it continues
 //     into: an E string, a newline, then a plain-looking quote is one E string.
-//   - a plain `'…'` honours only a doubled quote — unless standard_conforming_strings is
+//   - a plain `'…'` honors only a doubled quote — unless standard_conforming_strings is
 //     off, which a session can switch at will. Where the two readings end the
 //     literal at different places, the statement is ambiguous.
 func lexPostgresRun(sql string, i int) (int, bool, error) {
-	switch c := sql[i]; {
-	case c == '$':
+	switch sql[i] {
+	case '$':
 		if !pgDollarQuoteMayStart(sql, i) {
 			return 0, false, nil
 		}
@@ -353,12 +353,12 @@ func lexPostgresRun(sql string, i int) (int, bool, error) {
 
 		return i + tag + end + tag, true, nil
 
-	case c == '"':
+	case '"':
 		end, ok := scanDelimitedRun(sql, i, '"')
 
 		return end, true, runErr(ok)
 
-	case c == '\'':
+	case '\'':
 		escaped := i > 0 && (sql[i-1] == 'e' || sql[i-1] == 'E') && (i == 1 || !isPGIdentByte(sql[i-2]))
 
 		end, err := lexPostgresString(sql, i, escaped)
