@@ -410,6 +410,17 @@ func (s *session) validate(st statement) error {
 // shared.ValidateDynamicSQL's call rather than this function's: the same policy
 // runs on MySQL and Oracle. See docs/mssql.md.
 func (s *session) validateStatement(sql string) error {
+	// Fail closed on a batch the T-SQL lexer cannot read with one meaning (a
+	// nested comment or a bracketed identifier left open, a bare carriage return
+	// in a `--` comment): every control below matches text, and the raw text is
+	// what a comment-based evasion relies on. The database-switch guard, which
+	// applies to every grant, refuses such a batch on its own (MSSQLUseTargets).
+	if grantRestricts(s.grant) || s.approvalGate.Active() {
+		if err := shared.CheckSQLReadable(sql, shared.SyntaxMSSQL); err != nil {
+			return err
+		}
+	}
+
 	if err := s.checkStatement(sql); err != nil {
 		return err
 	}
@@ -458,7 +469,7 @@ func (s *session) callsProcedure(dyn shared.DynamicSQL) bool {
 // would execute dynamically — running a second, laxer set of rules on the inner
 // statement is exactly the drift that turns a control into a suggestion.
 func (s *session) checkStatement(sql string) error {
-	if err := shared.ValidateQuery(sql, s.grant); err != nil {
+	if err := shared.ValidateQuery(sql, shared.SyntaxMSSQL, s.grant); err != nil {
 		return err
 	}
 
@@ -477,12 +488,12 @@ func (s *session) checkStatement(sql string) error {
 	// Normalized like the ValidateQuery above it: the pattern spans two
 	// keywords, so `BULK/**/INSERT` would otherwise walk through a block_copy
 	// grant while SQL Server read the statement unchanged.
-	if s.grant.ShouldBlockCopy() && shared.MatchesNormalizedSQL(sql, bulkCopyPattern) {
+	if s.grant.ShouldBlockCopy() && shared.MatchesNormalizedSQL(sql, shared.SyntaxMSSQL, bulkCopyPattern) {
 		return ErrBulkCopyBlocked
 	}
 
 	// A bulk load writes rows, so read_only refuses it too, not only block_copy.
-	if s.grant.IsReadOnly() && shared.MatchesNormalizedSQL(sql, bulkWritePattern) {
+	if s.grant.IsReadOnly() && shared.MatchesNormalizedSQL(sql, shared.SyntaxMSSQL, bulkWritePattern) {
 		return shared.ErrReadOnlyViolation
 	}
 

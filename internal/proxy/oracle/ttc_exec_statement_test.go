@@ -57,14 +57,14 @@ func TestRecordedStatementsAreNotFragments(t *testing.T) {
 		// neither control recognized it — the same outcome for opposite reasons,
 		// and only the second one is a decision.
 		assert.True(t, shared.IsAllowedAlterSession(sql), "CURRENT_SCHEMA is allowlisted")
-		assert.False(t, shared.IsWriteQuery(sql))
-		assert.False(t, shared.IsDDLQuery(sql))
+		assert.False(t, shared.IsWriteQuery(sql, shared.SyntaxOracle))
+		assert.False(t, shared.IsDDLQuery(sql, shared.SyntaxOracle))
 
 		// What that decision buys: an ALTER SESSION off the list is refused, which
 		// the fragment could never have been.
 		container := "ALTER SESSION SET CONTAINER=PDB2"
-		assert.True(t, shared.IsWriteQuery(container), "read_only has to see this ALTER")
-		assert.True(t, shared.IsDDLQuery(container), "and so does block_ddl")
+		assert.True(t, shared.IsWriteQuery(container, shared.SyntaxOracle), "read_only has to see this ALTER")
+		assert.True(t, shared.IsDDLQuery(container, shared.SyntaxOracle), "and so does block_ddl")
 	})
 
 	t.Run("UPDATE is not read as SET", func(t *testing.T) {
@@ -73,7 +73,7 @@ func TestRecordedStatementsAreNotFragments(t *testing.T) {
 		sql := recordedExec(t, "go_ora_dml.pcapng", "dbbat_dml_test SET")
 
 		assert.Equal(t, "UPDATE dbbat_dml_test SET name = 'updated' WHERE id <= 3", sql)
-		assert.True(t, shared.IsWriteQuery(sql), "read_only has to see the UPDATE")
+		assert.True(t, shared.IsWriteQuery(sql, shared.SyntaxOracle), "read_only has to see the UPDATE")
 	})
 
 	t.Run("GRANTED_ROLE is not read as GRANT", func(t *testing.T) {
@@ -82,7 +82,7 @@ func TestRecordedStatementsAreNotFragments(t *testing.T) {
 		sql := recordedExec(t, "dbeaver_init.pcapng", "GRANTED_ROLE")
 
 		assert.Equal(t, "SELECT 'YES' FROM USER_ROLE_PRIVS WHERE GRANTED_ROLE='DBA'", sql)
-		assert.False(t, shared.IsWriteQuery(sql), "a SELECT is not a GRANT")
+		assert.False(t, shared.IsWriteQuery(sql, shared.SyntaxOracle), "a SELECT is not a GRANT")
 	})
 }
 

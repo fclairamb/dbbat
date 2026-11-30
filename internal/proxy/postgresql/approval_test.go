@@ -178,7 +178,7 @@ func heldSession(t *testing.T, patterns []string) (*Session, net.Conn, *fakeHold
 	}
 
 	sess.approvalGate = shared.NewApprovalGate(
-		sess.approvalDeps, shared.ApprovalDialectStandard, grant, uuid.New(), &store.User{UID: uuid.New(), Username: "alice"}, "prod",
+		sess.approvalDeps, shared.ApprovalDialectPostgres, grant, uuid.New(), &store.User{UID: uuid.New(), Username: "alice"}, "prod",
 	)
 
 	return sess, client, st, reg

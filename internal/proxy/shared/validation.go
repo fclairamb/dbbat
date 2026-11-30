@@ -105,6 +105,19 @@ var ErrStatementNotFullyRead = errors.New(
 	"dbbat: dbbat could not read this statement to its end — it arrived truncated, or a quoted " +
 		"run was left open — so it cannot be checked against your access grant")
 
+// ErrStatementAmbiguous — dbbat read the statement to its end, but where one of
+// its literals or comments ends depends on session state the server holds and
+// dbbat does not track: on PostgreSQL a `\'` inside a plain `'…'` literal
+// (standard_conforming_strings can be switched off by the session, and then the
+// backslash escapes the quote), on SQL Server a bare carriage return inside a
+// `--` comment. Same family as ErrStatementNotFullyRead and refused on the same
+// terms: under a text control or an approval pattern, never guessed at. The
+// fix on the client side is to spell the literal without the ambiguity (a
+// doubled quote, or an `E'…'` string).
+var ErrStatementAmbiguous = errors.New(
+	"dbbat: dbbat cannot tell where a literal or comment in this statement ends — the server's " +
+		"reading depends on a session setting — so it cannot be checked against your access grant")
+
 // Mongo-specific validation errors (contract §7 surfaces these as the errmsg
 // of an Unauthorized (13) reply).
 var (
@@ -224,19 +237,19 @@ var mysqlBlockedPatterns = []*regexp.Regexp{
 // INSERT either way. It therefore runs against the comment-stripped scratch
 // copy (see sqlcomments.go); the caller's string is untouched.
 //
-// Its caller is the PostgreSQL proxy, so it also reads PostgreSQL's
+// Its caller is the PostgreSQL proxy (syntax SyntaxPostgres), so it also reads PostgreSQL's
 // `SELECT … INTO <table>` as the write it is (see selectsIntoTable). The
 // lowercase isWriteQuery, shared with Oracle and MySQL, does not.
-func IsWriteQuery(sql string) bool {
-	matchable := matchableSQL(sql, syntaxStandard)
+func IsWriteQuery(sql string, syntax SQLSyntax) bool {
+	matchable := matchableSQL(sql, syntax)
 
-	return isWriteQuery(matchable, syntaxStandard) || selectsIntoTable(matchable, false)
+	return isWriteQuery(matchable, syntax) || selectsIntoTable(matchable, syntax)
 }
 
 // isWriteQuery answers for an already-normalised scratch copy. The validators
 // normalise once per call and share it across every check; syntax is the
 // dialect it was normalised under, which the CTE scan needs to skip literals.
-func isWriteQuery(sql string, syntax sqlCommentSyntax) bool {
+func isWriteQuery(sql string, syntax SQLSyntax) bool {
 	// The ALTER SESSION carve-out, ahead of the keyword scan because ALTER is in
 	// both keyword sets. See IsAllowedAlterSession.
 	if IsAllowedAlterSession(sql) {
@@ -259,10 +272,10 @@ func isWriteQuery(sql string, syntax sqlCommentSyntax) bool {
 // IsDDLQuery checks if a query is a DDL operation. Same comment normalisation,
 // and same PostgreSQL `SELECT … INTO <table>` reading, as IsWriteQuery: it
 // creates a table.
-func IsDDLQuery(sql string) bool {
-	matchable := matchableSQL(sql, syntaxStandard)
+func IsDDLQuery(sql string, syntax SQLSyntax) bool {
+	matchable := matchableSQL(sql, syntax)
 
-	if isDDLQuery(matchable) || selectsIntoTable(matchable, false) {
+	if isDDLQuery(matchable) || selectsIntoTable(matchable, syntax) {
 		return true
 	}
 
@@ -270,7 +283,7 @@ func IsDDLQuery(sql string) bool {
 	// explains, so it creates the table. A plain EXPLAIN runs nothing and stays
 	// allowed, so a user can still look at a plan.
 	if inner, analyzed := explainTarget(matchable); analyzed {
-		return isDDLQuery(inner) || selectsIntoTable(inner, false)
+		return isDDLQuery(inner) || selectsIntoTable(inner, syntax)
 	}
 
 	return false
@@ -670,8 +683,8 @@ func isBareValueByte(c byte) bool {
 // IsPasswordChangeQuery checks if a query attempts to modify user/role
 // passwords. Comment-normalised like the other two classifiers — `ALTER/**/USER
 // bob PASSWORD 'x'` is an ALTER USER to the database.
-func IsPasswordChangeQuery(sql string) bool {
-	return isPasswordChangeQuery(matchableSQL(sql, syntaxStandard))
+func IsPasswordChangeQuery(sql string, syntax SQLSyntax) bool {
+	return isPasswordChangeQuery(matchableSQL(sql, syntax))
 }
 
 // isPasswordChangeQuery answers for an already-normalised scratch copy.
@@ -686,19 +699,19 @@ func isPasswordChangeQuery(sql string) bool {
 	return false
 }
 
-// ValidateQuery checks SQL against grant controls. Used by the PostgreSQL,
-// Oracle and SQL Server proxies (MySQL goes through ValidateMySQLQuery, which
-// normalises with its own comment syntax).
+// ValidateQuery checks SQL against grant controls, normalised with the
+// caller's syntax (the SQL Server proxy; Oracle and MySQL go through
+// ValidateOracleQuery and ValidateMySQLQuery).
 //
 // sql is only ever read: the checks run against a comment-stripped scratch copy
 // and the caller relays its own bytes, untouched.
-func ValidateQuery(sql string, grant *store.Grant) error {
-	return validateQuery(matchableSQL(sql, syntaxStandard), syntaxStandard, grant)
+func ValidateQuery(sql string, syntax SQLSyntax, grant *store.Grant) error {
+	return validateQuery(matchableSQL(sql, syntax), syntax, grant)
 }
 
 // validateQuery runs the grant controls against an already-normalised scratch
 // copy, so one statement is normalised exactly once per validation call.
-func validateQuery(sql string, syntax sqlCommentSyntax, grant *store.Grant) error {
+func validateQuery(sql string, syntax SQLSyntax, grant *store.Grant) error {
 	if isPasswordChangeQuery(sql) {
 		return ErrPasswordChangeBlocked
 	}
@@ -788,7 +801,7 @@ func ValidateOracleQuery(sql string, grant *store.Grant) error {
 	// One normalisation, shared by the grant controls, the pattern list and the
 	// dynamic-SQL scan — every pattern entry is multi-keyword and would otherwise
 	// be walked through with an inline `/**/`.
-	matchable := matchableSQL(sql, syntaxStandard)
+	matchable := matchableSQL(sql, SyntaxOracle)
 
 	if err := validateOracleStatement(matchable, grant); err != nil {
 		return err
@@ -797,7 +810,7 @@ func ValidateOracleQuery(sql string, grant *store.Grant) error {
 	dyn, readable := oracleDynamicSQLAt(matchable)
 
 	return ValidateDynamicSQL(dyn, readable, grant, func(text string) error {
-		return validateOracleStatement(matchableSQL(text, syntaxStandard), grant)
+		return validateOracleStatement(matchableSQL(text, SyntaxOracle), grant)
 	})
 }
 
@@ -819,7 +832,7 @@ var oracleLogonAlterSessionPrefix = regexp.MustCompile(`(?i)^\s*ALTER\s+SESSION\
 // how the server would split it.
 func ValidateOracleLogonAlterSession(sql string, grant *store.Grant) error {
 	if strings.Contains(sql, ";") ||
-		!oracleLogonAlterSessionPrefix.MatchString(matchableSQL(sql, syntaxStandard)) {
+		!oracleLogonAlterSessionPrefix.MatchString(matchableSQL(sql, SyntaxOracle)) {
 		return ErrOracleLogonAlterSessionShape
 	}
 
@@ -880,7 +893,7 @@ func validateOracleStatement(matchable string, grant *store.Grant) error {
 		return ErrPasswordChangeBlocked
 	}
 
-	if err := validateQuery(matchable, syntaxStandard, grant); err != nil {
+	if err := validateQuery(matchable, SyntaxOracle, grant); err != nil {
 		return err
 	}
 
@@ -896,7 +909,7 @@ func validateOracleStatement(matchable string, grant *store.Grant) error {
 
 	// A called procedure can run DDL the text checks never see (the block form
 	// `BEGIN p; END;` stays out of reach, as under read_only).
-	if grant.ShouldBlockDDL() && startsWithKeyword(matchable, "CALL", syntaxStandard) {
+	if grant.ShouldBlockDDL() && startsWithKeyword(matchable, "CALL", SyntaxOracle) {
 		return ErrDDLProcedureCall
 	}
 
@@ -917,9 +930,9 @@ func validateOracleStatement(matchable string, grant *store.Grant) error {
 // answered here: it is session state, and lives in the MySQL proxy. See
 // docs/mysql.md.
 func ValidateMySQLQuery(sql string, grant *store.Grant) error {
-	// syntaxMySQL rather than syntaxStandard: `#` is a comment, `--` needs a
-	// space behind it, and `/*! … */` is executed rather than ignored.
-	matchable := matchableSQL(sql, syntaxMySQL)
+	// SyntaxMySQL: `#` is a comment, `--` needs a space behind it, and
+	// `/*! … */` is executed rather than ignored.
+	matchable := matchableSQL(sql, SyntaxMySQL)
 
 	if err := validateMySQLStatement(matchable, grant); err != nil {
 		return err
@@ -928,7 +941,7 @@ func ValidateMySQLQuery(sql string, grant *store.Grant) error {
 	prepared, readable := mysqlPreparedStatement(matchable)
 
 	return ValidateDynamicSQL(prepared.Dynamic, readable, grant, func(text string) error {
-		return validateMySQLStatement(matchableSQL(text, syntaxMySQL), grant)
+		return validateMySQLStatement(matchableSQL(text, SyntaxMySQL), grant)
 	})
 }
 
@@ -967,7 +980,7 @@ func validateMySQLStatement(matchable string, grant *store.Grant) error {
 		return ErrPasswordChangeBlocked
 	}
 
-	if err := validateQuery(matchable, syntaxMySQL, grant); err != nil {
+	if err := validateQuery(matchable, SyntaxMySQL, grant); err != nil {
 		return err
 	}
 

@@ -212,6 +212,32 @@ default reaches none of its statements, and the tripwire handles the next one.
 For a database that must never be written to through dbbat, a read-only
 database account remains the strongest guarantee.
 
+## How statements are normalized
+
+Every text check (the `read_only` scans, `block_ddl`, `block_copy`, the pinned
+`statement_timeout`, approval patterns) runs against a scratch copy of the
+statement with its comments replaced by a space; the statement relayed upstream
+is never rewritten. The copy is built by a lexer that reads the text the way
+PostgreSQL does (`shared.SyntaxPostgres`):
+
+- dollar-quoted strings (`$$…$$`, `$tag$…$tag$`) are opaque; `$1` is a
+  parameter, not a quote;
+- block comments nest: `/* a /* b */ c */` is one comment;
+- a `--` comment ends at a line feed or a carriage return;
+- `E'…'` strings honour backslash escapes, including the segments a string
+  continues into across a newline;
+- a plain `'…'` literal honors only a doubled quote, unless the session has
+  turned `standard_conforming_strings` off. A literal whose end depends on
+  that setting (a backslash before a quote) is **ambiguous**.
+
+dbbat fails closed on a statement this lexer cannot read with one meaning: an
+unterminated dollar quote, quoted identifier, literal or nested comment
+(`ErrStatementNotFullyRead`), or an ambiguous literal (`ErrStatementAmbiguous`;
+spell it with a doubled quote or as an `E'…'` string). Under a grant carrying
+`read_only`, `block_ddl`, `block_copy`, a pinned `statement_timeout` or an
+approval pattern, such a statement is refused; under a grant with none of
+them nothing is matched, and it is forwarded and logged as sent.
+
 ## Block-DDL grants
 
 `block_ddl` has no server-side pin: it is dbbat's own check on the statement

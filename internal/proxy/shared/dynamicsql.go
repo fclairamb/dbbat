@@ -92,7 +92,7 @@ type DynamicSQL struct {
 // neither: it is an ordinary procedure call, which `describeRPCRequest` already
 // fails closed on under a restrictive grant.
 func MSSQLDynamicSQL(sql string) (DynamicSQL, bool) {
-	return mssqlDynamicSQLAt(matchableSQL(sql, syntaxStandard))
+	return mssqlDynamicSQLAt(matchableSQL(sql, SyntaxMSSQL))
 }
 
 // mssqlDynamicSQLAt is MSSQLDynamicSQL over an already-normalized batch.
@@ -103,7 +103,7 @@ func mssqlDynamicSQLAt(matchable string) (DynamicSQL, bool) {
 	}
 
 	for _, text := range dyn.Payloads {
-		if nestsMSSQLDynamicSQL(matchableSQL(text, syntaxStandard)) {
+		if nestsMSSQLDynamicSQL(matchableSQL(text, SyntaxMSSQL)) {
 			return DynamicSQL{}, false
 		}
 	}
@@ -113,7 +113,7 @@ func mssqlDynamicSQLAt(matchable string) (DynamicSQL, bool) {
 
 // mssqlDynamicSQL does one level of extraction over an already-normalized batch.
 func mssqlDynamicSQL(sql string) (DynamicSQL, bool) {
-	p := &useScanner{s: sql, syntax: syntaxStandard}
+	p := &useScanner{s: sql, syntax: SyntaxMSSQL}
 
 	var dyn DynamicSQL
 
@@ -261,7 +261,7 @@ const (
 // because its argument is a statement whether it is spelled as a literal or as
 // a variable.
 func nestsMSSQLDynamicSQL(sql string) bool {
-	p := &useScanner{s: sql, syntax: syntaxStandard}
+	p := &useScanner{s: sql, syntax: SyntaxMSSQL}
 
 	for !p.eof() {
 		skipped, ok := p.skipOpaque()
@@ -818,7 +818,7 @@ const dbmsSQLParseStatementIndex = 1
 // `EXECUTE IMMEDIATE v_stmt`, and `false` for a form dbbat could not read at all
 // or one that nests a second level.
 func OracleDynamicSQL(sql string) (DynamicSQL, bool) {
-	return oracleDynamicSQLAt(matchableSQL(sql, syntaxStandard))
+	return oracleDynamicSQLAt(matchableSQL(sql, SyntaxOracle))
 }
 
 // oracleDynamicSQLAt is OracleDynamicSQL over an already-normalized statement.
@@ -829,7 +829,7 @@ func oracleDynamicSQLAt(matchable string) (DynamicSQL, bool) {
 	}
 
 	for _, text := range dyn.Payloads {
-		if nestsOracleDynamicSQL(matchableSQL(text, syntaxStandard)) {
+		if nestsOracleDynamicSQL(matchableSQL(text, SyntaxOracle)) {
 			return DynamicSQL{}, false
 		}
 	}
@@ -840,7 +840,7 @@ func oracleDynamicSQLAt(matchable string) (DynamicSQL, bool) {
 // oracleDynamicSQL does one level of extraction over an already-normalized
 // statement.
 func oracleDynamicSQL(sql string) (DynamicSQL, bool) {
-	p := &useScanner{s: sql, syntax: syntaxStandard}
+	p := &useScanner{s: sql, syntax: SyntaxOracle}
 
 	var dyn DynamicSQL
 
@@ -885,7 +885,7 @@ func oracleDynamicSQL(sql string) (DynamicSQL, bool) {
 // nestsOracleDynamicSQL reports whether an already-normalized statement carries
 // dynamic SQL of its own — the depth-2 case, refused rather than unwrapped.
 func nestsOracleDynamicSQL(sql string) bool {
-	p := &useScanner{s: sql, syntax: syntaxStandard}
+	p := &useScanner{s: sql, syntax: SyntaxOracle}
 
 	for !p.eof() {
 		skipped, ok := p.skipLiteral()
@@ -1154,7 +1154,7 @@ type MySQLPrepare struct {
 // at one level, and stops loudly: ending silently would leave a hole the exact
 // shape of the one this closes.
 func MySQLPreparedStatement(sql string) (MySQLPrepare, bool) {
-	return mysqlPreparedStatement(matchableSQL(sql, syntaxMySQL))
+	return mysqlPreparedStatement(matchableSQL(sql, SyntaxMySQL))
 }
 
 // MySQLDynamicSQL is MySQLPreparedStatement's dynamic-SQL half, for the callers
@@ -1173,7 +1173,7 @@ func mysqlPreparedStatement(matchable string) (MySQLPrepare, bool) {
 	}
 
 	for _, text := range prepared.Dynamic.Payloads {
-		if nestsMySQLDynamicSQL(matchableSQL(text, syntaxMySQL)) {
+		if nestsMySQLDynamicSQL(matchableSQL(text, SyntaxMySQL)) {
 			return MySQLPrepare{}, false
 		}
 	}
@@ -1185,7 +1185,7 @@ func mysqlPreparedStatement(matchable string) (MySQLPrepare, bool) {
 // half of the pair. MySQL does not allow either inside a prepared statement, so
 // refusing loses nothing legitimate and refuses to guess.
 func nestsMySQLDynamicSQL(sql string) bool {
-	p := &useScanner{s: sql, syntax: syntaxMySQL}
+	p := &useScanner{s: sql, syntax: SyntaxMySQL}
 
 	p.spaces()
 
@@ -1199,7 +1199,7 @@ func nestsMySQLDynamicSQL(sql string) bool {
 // than merely convenient: the client leg does not negotiate
 // CLIENT_MULTI_STATEMENTS, so one COM_QUERY carries one statement.
 func mysqlPrepared(sql string) (MySQLPrepare, bool) {
-	p := &useScanner{s: sql, syntax: syntaxMySQL}
+	p := &useScanner{s: sql, syntax: SyntaxMySQL}
 
 	p.spaces()
 
