@@ -28,7 +28,7 @@ require (
 	github.com/knadh/koanf/v2 v2.4.1
 	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/moby/moby/api v1.57.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/parquet-go/parquet-go v0.33.0
 	github.com/sijms/go-ora/v3 v3.0.1
 	github.com/slack-go/slack v0.36.0
