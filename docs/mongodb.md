@@ -222,10 +222,20 @@ The command name is the first key of the `OP_MSG` kind-0 body. Classification
 - **Write**: `insert`, `update`, `delete`, `findAndModify`, `bulkWrite`.
 - **DDL**: `create`, `drop`, `dropDatabase`, `createIndexes`, `dropIndexes`,
   `collMod`, `renameCollection`, `convertToCapped`.
-- **Diagnostics (always allowed post-auth)**: `hello`/`isMaster`/`ismaster`,
+- **Diagnostics (allowed post-auth under every grant)**: `hello`/`isMaster`/`ismaster`,
   `ping`, `buildInfo`, `whatsmyuri`, `connectionStatus`, `getParameter`,
-  `getLog`, `hostInfo`, `atlasVersion`, `endSessions`, `saslStart`,
-  `saslContinue`.
+  `getLog`, `hostInfo`, `atlasVersion`, `endSessions`. Two are
+  argument-checked, because their server-wide forms reach past the grant:
+  `getLog` only for `startupWarnings` (what mongosh asks on connect; `global`
+  is mongod's log ring, every client and every database), and `getParameter`
+  only for the names clients send (`featureCompatibilityVersion`,
+  `authenticationMechanisms`, `enableTestCommands`; `"*"` and
+  `allParameters: true` are refused).
+- **Re-authentication**: after login, `saslStart` / `saslContinue` are
+  answered by dbbat with `Unauthorized` (13) and never forwarded — forwarded,
+  they would run SASL exchanges against the *upstream* accounts over dbbat's
+  connection, with no throttle. The refusal is recorded as
+  `saslStart (redacted)`, without the payload.
 - **Always blocked**: `createUser`, `updateUser`, `dropUser`,
   `dropAllUsersFromDatabase`, `grantRolesToUser`, `revokeRolesFromUser`,
   `createRole`, `updateRole`, `dropRole`, `shutdown`, `replSetReconfig`,

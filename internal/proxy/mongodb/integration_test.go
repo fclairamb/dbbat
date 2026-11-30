@@ -440,6 +440,46 @@ func TestIntegration_ProxyAuth_Password(t *testing.T) {
 	require.NoError(t, client.Ping(ctx, nil))
 }
 
+// TestIntegration_ConnectDiagnostics runs, through the proxy and under a
+// read_only grant, the diagnostics mongosh issues on connect plus its
+// db.version() (buildInfo), against a real mongod: the narrowed getLog and
+// getParameter forms still answer. The server-wide forms and a post-auth
+// saslStart are refused by dbbat.
+func TestIntegration_ConnectDiagnostics(t *testing.T) {
+	ctx := context.Background()
+	f := setupFixture(ctx, t)
+	f.replaceGrant(ctx, []string{"read_only"})
+
+	client := f.dialThrough(fixtureUser, fixturePass)
+	defer func() { _ = client.Disconnect(ctx) }()
+
+	admin := client.Database("admin")
+
+	for _, cmd := range []bson.D{
+		{{Key: "buildInfo", Value: 1}},
+		{{Key: "connectionStatus", Value: 1}},
+		{{Key: "getLog", Value: "startupWarnings"}},
+		{{Key: "getParameter", Value: 1}, {Key: "featureCompatibilityVersion", Value: 1}},
+		{{Key: "hostInfo", Value: 1}},
+	} {
+		require.NoError(t, admin.RunCommand(ctx, cmd).Err(), "%v", cmd)
+	}
+
+	var build bson.M
+	require.NoError(t, client.Database(testDBName).RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&build))
+	assert.NotEmpty(t, build["version"])
+
+	for _, cmd := range []bson.D{
+		{{Key: "getLog", Value: "global"}},
+		{{Key: "getParameter", Value: "*"}},
+		{{Key: "saslStart", Value: 1}, {Key: "mechanism", Value: "PLAIN"}, {Key: "payload", Value: bson.Binary{Data: []byte("\x00root\x00guess")}}},
+	} {
+		err := admin.RunCommand(ctx, cmd).Err()
+		require.Error(t, err, "%v", cmd)
+		assert.Contains(t, err.Error(), "dbbat:", "%v", cmd)
+	}
+}
+
 // TestIntegration_ProxyAuth_APIKey authenticates with a dbb_ API key as the
 // password.
 func TestIntegration_ProxyAuth_APIKey(t *testing.T) {
