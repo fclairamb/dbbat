@@ -294,8 +294,9 @@ var maxTimeMSExemptCommands = map[string]bool{
 }
 
 // prepareForwarded returns the message to forward: the client's, rewritten by
-// each dbbat-owned command option that applies — the per-statement deadline
-// (maxTimeMS) and the identity tag (`comment`).
+// each dbbat-owned rewrite that applies — the server row's alias resolved to
+// its upstream database name (`$db` and stage targets, see dbalias.go), the
+// per-statement deadline (maxTimeMS) and the identity tag (`comment`).
 //
 // They compose on the *document* and the message is re-serialized once, rather
 // than each rewriting a message of its own: rebuildOpMsg re-serializes from the
@@ -308,7 +309,16 @@ func (s *Session) prepareForwarded(m *message, parsed *opMsg, body bson.Raw, cmd
 	rewritten := body
 	changed := false
 
-	next, ok, err := s.applyMaxTimeMS(rewritten, cmd)
+	next, ok, err := s.applyDBAlias(rewritten)
+	if err != nil {
+		return nil, err
+	}
+
+	if ok {
+		rewritten, changed = next, true
+	}
+
+	next, ok, err = s.applyMaxTimeMS(rewritten, cmd)
 	if err != nil {
 		return nil, err
 	}

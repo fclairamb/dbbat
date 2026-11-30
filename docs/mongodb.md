@@ -238,7 +238,15 @@ The command name is the first key of the `OP_MSG` kind-0 body. Classification
 
 Allow the configured database (its dbbat `Name` or upstream `DatabaseName`);
 allow `admin` only for the diagnostics set; deny `local`, `config`, and any
-other database. `listDatabases` is **allowed but filtered**: the reply's
+other database.
+
+The dbbat `Name` is an alias: mongod does not know it. When a command addresses
+it (`$db`, or a pipeline stage's `{db: …}` target, see below) and it differs
+from the row's `DatabaseName`, dbbat rewrites it to `DatabaseName` in the
+forwarded copy, so a client that puts the alias in its URI path reaches the
+database the row names, never an upstream database that happens to share the
+alias. A `$db` equal to `DatabaseName`, or `admin`, is forwarded unchanged; the
+recorded query keeps the client's text. `listDatabases` is **allowed but filtered**: the reply's
 `databases` array is rewritten to just the grant's target database (with
 `totalSize`/`totalSizeMb` recomputed), so no cluster-wide database list leaks.
 
