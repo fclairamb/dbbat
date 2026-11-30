@@ -488,20 +488,8 @@ func (d *Dialer) sshEntryFor(
 	seen map[uuid.UUID]bool,
 	row *store.Server,
 ) (*sshEntry, error) {
-	d.mu.Lock()
-	pooled, ok := d.clients[uid]
-	d.mu.Unlock()
-
-	if ok {
-		current, err := depsCurrent(ctx, resolver, pooled.deps, row)
-		if err != nil {
-			return nil, err
-		}
-		if current && !pooled.isClosed() {
-			return pooled, nil
-		}
-
-		d.retireSSH(uid, pooled)
+	if pooled, ok, err := d.currentSSHEntry(ctx, resolver, uid, row); ok || err != nil {
+		return pooled, err
 	}
 
 	if seen == nil {
@@ -530,28 +518,9 @@ func (d *Dialer) sshEntryFor(
 		return nil, fmt.Errorf("%w: %s", ErrBastionNotSSH, uid)
 	}
 
-	// Work on a copy: decryption writes plaintext secrets into the row, and the
-	// caller's row must stay as it was read.
-	cp := *bastion
-	if bastion.ProtocolData != nil {
-		pd := *bastion.ProtocolData
-		if pd.SSH != nil {
-			sd := *pd.SSH
-			pd.SSH = &sd
-		}
-		cp.ProtocolData = &pd
-	}
-	bastion = &cp
-
-	if err := bastion.DecryptSSHSecrets(encryptionKey); err != nil {
+	bastion, err := decryptedBastion(bastion, encryptionKey)
+	if err != nil {
 		return nil, err
-	}
-	// A bastion may authenticate by key only; decrypt the password just for the
-	// password-auth path (an empty/absent ciphertext means no password auth).
-	if len(bastion.PasswordEncrypted) > 0 {
-		if err := bastion.DecryptPassword(encryptionKey); err != nil {
-			return nil, err
-		}
 	}
 
 	auths, err := sshAuthMethods(bastion)
@@ -570,28 +539,9 @@ func (d *Dialer) sshEntryFor(
 	bastionAddr := net.JoinHostPort(bastion.Host, strconv.Itoa(bastion.Port))
 	deps := viaDeps{}.with(uid, bastion.UpdatedAt)
 
-	// Obtain the raw connection to the bastion: direct, or through its own
-	// upstream bastion (multi-hop jump chain). Through a parent, the raw
-	// connection is a channel counted on the parent's entry, so a retired
-	// parent stays up as long as this client does.
-	var rawConn net.Conn
-	if bastion.ViaUID == nil {
-		var nd net.Dialer
-		nd.Timeout = dialTimeout
-		rawConn, err = nd.DialContext(ctx, "tcp", bastionAddr)
-	} else {
-		var parent *sshEntry
-		parent, err = d.sshEntryFor(ctx, resolver, encryptionKey, *bastion.ViaUID, seen, nil)
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range parent.deps {
-			deps = deps.with(k, v)
-		}
-		rawConn, err = parent.dial(ctx, "tcp", bastionAddr)
-	}
+	rawConn, deps, err := d.bastionRawConn(ctx, resolver, encryptionKey, bastion, seen, deps)
 	if err != nil {
-		return nil, fmt.Errorf("failed to reach ssh bastion %s: %w", bastionAddr, err)
+		return nil, err
 	}
 
 	// ssh.NewClientConn has no context parameter, so a bastion that accepts the
@@ -626,6 +576,106 @@ func (d *Dialer) sshEntryFor(
 
 	d.pool(uid, entry)
 	return entry, nil
+}
+
+// decryptedBastion returns a copy of the bastion row with its SSH secrets and
+// password decrypted. It works on a copy because decryption writes plaintext
+// into the row, and the caller's row must stay as it was read.
+func decryptedBastion(row *store.Server, encryptionKey []byte) (*store.Server, error) {
+	bastion := *row
+	if row.ProtocolData != nil {
+		pd := *row.ProtocolData
+		if pd.SSH != nil {
+			sd := *pd.SSH
+			pd.SSH = &sd
+		}
+		bastion.ProtocolData = &pd
+	}
+
+	if err := bastion.DecryptSSHSecrets(encryptionKey); err != nil {
+		return nil, err
+	}
+	// A bastion may authenticate by key only; decrypt the password just for the
+	// password-auth path (an empty/absent ciphertext means no password auth).
+	if len(bastion.PasswordEncrypted) > 0 {
+		if err := bastion.DecryptPassword(encryptionKey); err != nil {
+			return nil, err
+		}
+	}
+
+	return &bastion, nil
+}
+
+// bastionRawConn obtains the raw connection to the bastion: direct, or through
+// its own upstream bastion (multi-hop jump chain), in which case the parent's
+// row versions are added to deps. Through a parent, the raw connection is a
+// channel counted on the parent's entry, so a retired parent stays up as long
+// as this client does.
+func (d *Dialer) bastionRawConn(
+	ctx context.Context,
+	resolver ServerResolver,
+	encryptionKey []byte,
+	bastion *store.Server,
+	seen map[uuid.UUID]bool,
+	deps viaDeps,
+) (net.Conn, viaDeps, error) {
+	bastionAddr := net.JoinHostPort(bastion.Host, strconv.Itoa(bastion.Port))
+
+	var (
+		rawConn net.Conn
+		err     error
+	)
+
+	if bastion.ViaUID == nil {
+		var nd net.Dialer
+		nd.Timeout = dialTimeout
+		rawConn, err = nd.DialContext(ctx, "tcp", bastionAddr)
+	} else {
+		parent, parentErr := d.sshEntryFor(ctx, resolver, encryptionKey, *bastion.ViaUID, seen, nil)
+		if parentErr != nil {
+			return nil, nil, parentErr
+		}
+		for k, v := range parent.deps {
+			deps = deps.with(k, v)
+		}
+		rawConn, err = parent.dial(ctx, "tcp", bastionAddr)
+	}
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to reach ssh bastion %s: %w", bastionAddr, err)
+	}
+
+	return rawConn, deps, nil
+}
+
+// currentSSHEntry returns the pooled client for uid when it was built from the
+// current version of its rows, retiring it when one of them was edited. ok is
+// false when there is nothing usable in the pool.
+func (d *Dialer) currentSSHEntry(
+	ctx context.Context,
+	resolver ServerResolver,
+	uid uuid.UUID,
+	row *store.Server,
+) (*sshEntry, bool, error) {
+	d.mu.Lock()
+	pooled, ok := d.clients[uid]
+	d.mu.Unlock()
+
+	if !ok {
+		return nil, false, nil
+	}
+
+	current, err := depsCurrent(ctx, resolver, pooled.deps, row)
+	if err != nil {
+		return nil, false, err
+	}
+	if current && !pooled.isClosed() {
+		return pooled, true, nil
+	}
+
+	d.retireSSH(uid, pooled)
+
+	return nil, false, nil
 }
 
 // pool stores entry under uid, retiring any entry it displaces.

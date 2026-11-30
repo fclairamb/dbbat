@@ -26,7 +26,7 @@ var errPooledClientRetired = errors.New("ssh: pooled bastion client was retired"
 // It is what makes the pool follow edits: every dial re-reads those rows and
 // rebuilds the entry when one of them moved. Keying on the row rather than on
 // an in-process signal is deliberate: an edit made through another replica's
-// API is seen the same way, with no signalling between replicas. TOFU pin
+// API is seen the same way, with no signaling between replicas. TOFU pin
 // writes (SetKnownHostKey, SetKubernetesCACert) do not touch updated_at, so a
 // pin recorded on first connect does not itself trigger a rebuild.
 type viaDeps map[uuid.UUID]time.Time
