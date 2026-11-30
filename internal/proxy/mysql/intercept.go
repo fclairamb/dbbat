@@ -784,7 +784,7 @@ func (h *handler) checkStatementTimeoutBypass(sql string) error {
 	// Comment-normalized like every other check on this path: MySQL ignores
 	// `/* … */` wherever whitespace is allowed, so `SET/**/max_execution_time=0`
 	// reaches the server as a plain SET.
-	if shared.MatchesAnyNormalizedSQL(sql, statementTimeoutSetPatterns) {
+	if shared.MatchesAnyNormalizedSQL(sql, shared.SyntaxMySQL, statementTimeoutSetPatterns) {
 		return fmt.Errorf("%w (limit %s)", ErrStatementTimeoutManaged, limit)
 	}
 

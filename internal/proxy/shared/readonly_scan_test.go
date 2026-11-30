@@ -32,7 +32,7 @@ func TestValidateQuery_ReadOnly_BlocksWritingCTEs(t *testing.T) {
 		"WITH c AS (SELECT 'open) SELECT 1",
 	}
 	for _, sql := range writes {
-		require.ErrorIs(t, ValidateQuery(sql, grant), ErrReadOnlyViolation, "should refuse: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, grant), ErrReadOnlyViolation, "should refuse: %s", sql)
 	}
 
 	reads := []string{
@@ -44,7 +44,7 @@ func TestValidateQuery_ReadOnly_BlocksWritingCTEs(t *testing.T) {
 		"WITHOUT_A_CTE",
 	}
 	for _, sql := range reads {
-		require.NoError(t, ValidateQuery(sql, grant), "should allow: %s", sql)
+		require.NoError(t, ValidateQuery(sql, SyntaxOracle, grant), "should allow: %s", sql)
 	}
 }
 
@@ -104,7 +104,7 @@ func TestValidateOracleQuery_PLSQLWritesAllowedWithoutReadOnly(t *testing.T) {
 
 	require.NoError(t, ValidateOracleQuery("BEGIN DELETE FROM t; END;", grant))
 	require.NoError(t, ValidateOracleQuery("CALL pkg.purge()", grant))
-	require.NoError(t, ValidateQuery("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", grant))
+	require.NoError(t, ValidateQuery("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", SyntaxOracle, grant))
 }
 
 func TestPostgresSetConfigReaches(t *testing.T) {

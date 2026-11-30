@@ -56,5 +56,5 @@ func TestValidateOracleQuery_BlocksIdentifiedPasswordChange(t *testing.T) {
 
 	// The IDENTIFIED arm is Oracle-scoped: the standard path PostgreSQL uses
 	// leaves it to the controls, as before.
-	require.NoError(t, ValidateQuery("ALTER USER app IDENTIFIED BY x", full))
+	require.NoError(t, ValidateQuery("ALTER USER app IDENTIFIED BY x", SyntaxOracle, full))
 }

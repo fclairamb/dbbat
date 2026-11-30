@@ -20,7 +20,9 @@ func TestSplitPostgresStatements(t *testing.T) {
 		{"single quoted", "SELECT 'a;b'; SELECT 2", []string{"SELECT 'a;b'", "SELECT 2"}},
 		{"doubled quote", "SELECT 'a'';b'; SELECT 2", []string{"SELECT 'a'';b'", "SELECT 2"}},
 		{"E string backslash", `SELECT E'a\';b'; SELECT 2`, []string{`SELECT E'a\';b'`, "SELECT 2"}},
-		{"plain string backslash", `SELECT 'a\'; SELECT 2`, []string{`SELECT 'a\'`, "SELECT 2"}},
+		// Ambiguous (standard_conforming_strings decides where it ends): not split,
+		// and refused under any text control by CheckSQLReadable.
+		{"plain string backslash", `SELECT 'a\'; SELECT 2`, []string{`SELECT 'a\'; SELECT 2`}},
 		{"quoted identifier", `SELECT "a;b"; SELECT 2`, []string{`SELECT "a;b"`, "SELECT 2"}},
 		{"dollar quote", "SELECT $$a;b$$; SELECT 2", []string{"SELECT $$a;b$$", "SELECT 2"}},
 		{"tagged dollar quote", "SELECT $x$a;$$b$x$; SELECT 2", []string{"SELECT $x$a;$$b$x$", "SELECT 2"}},
