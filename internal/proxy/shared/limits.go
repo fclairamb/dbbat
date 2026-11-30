@@ -21,6 +21,11 @@ var (
 	// ErrGrantExpired indicates the grant's expiry time passed while the
 	// session was still open.
 	ErrGrantExpired = errors.New("grant expired")
+	// ErrDatabaseSwitched indicates the upstream reported that the session's
+	// database changed to one its grant was not issued on (SQL Server's
+	// ENVCHANGE). The statement refusals are meant to make that impossible;
+	// this is the backstop for a spelling they do not know.
+	ErrDatabaseSwitched = errors.New("session switched to another database")
 	// ErrGrantRevoked indicates the grant backing the session was revoked
 	// (by an admin, via the API) while the connection was still live.
 	ErrGrantRevoked = errors.New("grant revoked")

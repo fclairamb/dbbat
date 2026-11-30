@@ -421,7 +421,8 @@ statement is actually sent to the database, which a held statement has not been.
 A session dbbat ended is recorded, not just logged:
 
 - `termination_reason` on the connection (`statement_timeout`, `grant_expired`,
-  `quota_exceeded`, `grant_revoked`, `admin_terminated`, `instance_lost`), shown
+  `quota_exceeded`, `grant_revoked`, `admin_terminated`, `instance_lost`,
+  `database_switched`), shown
   as a **Terminated** badge on the connection page;
 - the statement that caused it, completed in the query log with
   `statement timeout: limit 30s, ran 32.1s, session terminated by dbbat`;

@@ -68,6 +68,11 @@ type resultAccountant struct {
 
 	failure *tdsMessage
 
+	// switchedTo is the database an ENVCHANGE in this message moved the
+	// session to, when that is not the session's own; see checkEnvChange.
+	switchedTo string
+	switched   bool
+
 	// handle is the first integer RETURNVALUE of the message, which for a
 	// prepare form is the prepared-statement handle.
 	handle    int64
@@ -173,6 +178,11 @@ func (a *resultAccountant) feed(ctx context.Context, payload []byte) {
 		case err == nil:
 			a.buf = a.buf[next:]
 
+			if a.switched {
+				a.switched = false
+				a.session.onDatabaseSwitched(ctx, a.switchedTo)
+			}
+
 		case errors.Is(err, errNeedMore):
 			if len(a.buf) > maxAccountBuffer {
 				a.desync(ctx, err)
@@ -270,6 +280,10 @@ func (a *resultAccountant) consumeUShortToken(token byte, buf []byte) (int, erro
 		return 0, errNeedMore
 	}
 
+	if token == tokenEnvChange {
+		a.checkEnvChange(buf[3:total])
+	}
+
 	if token == tokenError && a.failure == nil {
 		if msg, err := parseInfoBody(buf[3:total]); err == nil {
 			a.failure = &msg
@@ -277,6 +291,23 @@ func (a *resultAccountant) consumeUShortToken(token byte, buf []byte) (int, erro
 	}
 
 	return total, nil
+}
+
+// checkEnvChange reads an ENVCHANGE body and flags a database change to
+// anything but the session's own database.
+//
+// This is the backstop behind checkDatabaseSwitch: whatever spelling moved the
+// session, SQL Server reports the move here, and it is the only check that does
+// not depend on dbbat having read the statement. Body: type (BYTE), then the new
+// value as a B_VARCHAR (BYTE character count, UCS-2LE), then the old one.
+func (a *resultAccountant) checkEnvChange(body []byte) {
+	name, ok := envChangeDatabaseName(body)
+	if !ok || a.session.isOwnDatabase(name) {
+		return
+	}
+
+	a.switchedTo = name
+	a.switched = true
 }
 
 // consumeULongToken handles the two tokens framed with a DWORD length.

@@ -147,6 +147,19 @@ func TestBuildTerminationBlocks_QuotaExceededWording(t *testing.T) {
 	require.Contains(t, text, "quota")
 }
 
+func TestBuildTerminationBlocks_DatabaseSwitchedWording(t *testing.T) {
+	t.Parallel()
+
+	ev := sampleTerminationEvent()
+	ev.Reason = store.TerminationDatabaseSwitched
+	ev.Limit = 0
+	ev.Ran = 0
+
+	text := renderBlocksToString(t, buildTerminationBlocks(ev, "https://example.com", true))
+
+	require.Contains(t, text, "switched to a database its grant does not cover")
+}
+
 func TestBuildTerminationBlocks_UserMentionUsesLinkedSlackID(t *testing.T) {
 	t.Parallel()
 

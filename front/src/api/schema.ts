@@ -3948,7 +3948,7 @@ export interface components {
              * @description Why *dbbat* ended this session, when dbbat is what ended it. Absent — the ordinary case — means the client or the network did. `admin_terminated` is `POST /connections/{uid}/terminate`; `instance_lost` means nobody ended it — the process serving it died and the crash reconcile closed the row on its behalf.
              * @enum {string|null}
              */
-            termination_reason?: "statement_timeout" | "grant_expired" | "quota_exceeded" | "grant_revoked" | "admin_terminated" | "instance_lost" | null;
+            termination_reason?: "statement_timeout" | "grant_expired" | "quota_exceeded" | "grant_revoked" | "admin_terminated" | "instance_lost" | "database_switched" | null;
             /** @description Whether the proxy→upstream leg of this session was actually encrypted. The server's ssl_mode states a policy, not an outcome: the opportunistic modes (`prefer`, and the empty default) offer TLS and fall back to plaintext when the target refuses, so only the session knows which way it went. Always false for Oracle, whose proxy relays the client's own TNS Connect descriptor over a plain socket. */
             upstream_tls?: boolean;
             /**

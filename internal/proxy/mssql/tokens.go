@@ -186,6 +186,9 @@ type loginOutcome struct {
 	Acked bool
 	// Failure is the first ERROR token in the stream, nil when there was none.
 	Failure *tdsMessage
+	// Database is the new value of the last database ENVCHANGE, "" when there
+	// was none.
+	Database string
 }
 
 // scanLoginResponse walks the token stream a server answers LOGIN7 with and
@@ -295,6 +298,10 @@ func recordToken(token byte, body []byte, outcome *loginOutcome) {
 	switch token {
 	case tokenLoginAck:
 		outcome.Acked = true
+	case tokenEnvChange:
+		if name, ok := envChangeDatabaseName(body); ok {
+			outcome.Database = name
+		}
 	case tokenError:
 		if outcome.Failure != nil {
 			return
@@ -334,4 +341,23 @@ func scanFeatureExtAck(payload []byte, pos int) (int, bool) {
 
 		pos += length
 	}
+}
+
+// envChangeDatabase is the ENVCHANGE type that reports a new current database.
+const envChangeDatabase byte = 1
+
+// envChangeDatabaseName decodes the new database out of an ENVCHANGE body, and
+// reports whether the body is a database change at all. Body: type (BYTE), then
+// the new value as a B_VARCHAR (BYTE character count, UCS-2LE), then the old.
+func envChangeDatabaseName(body []byte) (string, bool) {
+	if len(body) < 2 || body[0] != envChangeDatabase {
+		return "", false
+	}
+
+	size := int(body[1]) * 2
+	if 2+size > len(body) {
+		return "", false
+	}
+
+	return ucs2ToString(body[2 : 2+size]), true
 }

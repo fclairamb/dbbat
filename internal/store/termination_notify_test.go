@@ -84,7 +84,9 @@ func TestNotifyTermination_IncludedReasonsFire(t *testing.T) {
 
 	user, db := createTestUserAndDatabase(t, ctx, s, "included")
 
-	for _, reason := range []string{TerminationStatementTimeout, TerminationAdminTerminated, TerminationQuotaExceeded} {
+	for _, reason := range []string{
+		TerminationStatementTimeout, TerminationAdminTerminated, TerminationQuotaExceeded, TerminationDatabaseSwitched,
+	} {
 		conn, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.10")
 		require.NoError(t, err)
 
@@ -92,8 +94,8 @@ func TestNotifyTermination_IncludedReasonsFire(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool {
-		return notifier.count() == 3
-	}, 30*time.Second, 10*time.Millisecond, "all three included reasons should reach the notifier")
+		return notifier.count() == 4
+	}, 30*time.Second, 10*time.Millisecond, "all four included reasons should reach the notifier")
 }
 
 // TestNotifyTermination_NilNotifierTolerated is the store-side half of "the
