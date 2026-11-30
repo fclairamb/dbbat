@@ -444,6 +444,28 @@ the statement. `ALL_HEADERS` is mandatory from TDS 7.2 and the proxy's floor is
 7.4, so a client that omits or mangles it is a red flag, not a compatibility
 case — refusing costs nothing.
 
+### How a batch is normalized
+
+Every text check (`read_only`, `block_ddl`, `block_copy`, the database-switch
+guard, approval patterns) runs against a scratch copy of the batch with its
+comments replaced by a space; the batch relayed upstream is never rewritten.
+The copy is built by a lexer that reads T-SQL the way SQL Server does
+(`shared.SyntaxMSSQL`):
+
+- block comments nest: `/* a /* b */ c */` is one comment;
+- bracketed identifiers (`[a]]b]`) are opaque, like `'…'` literals and
+  `"…"` identifiers, so a `--` or `/*` inside one is not a comment;
+- a `--` comment ends at a line feed. A bare carriage return inside one (not
+  part of a `\r\n`) is **ambiguous**, and not guessed at.
+
+dbbat fails closed on a batch this lexer cannot read with one meaning: a
+literal, bracketed identifier or nested comment left open
+(`ErrStatementNotFullyRead`), or the ambiguous carriage return
+(`ErrStatementAmbiguous`). Under a grant carrying `read_only`, `block_ddl`,
+`block_copy` or an approval pattern it is refused with that error; under any
+grant the database-switch guard cannot rule a `USE` out of it and refuses it
+too (`ErrDatabaseSwitchBlocked`).
+
 ### RPC is enforced, not log-only
 
 **This is the owner's binding decision, and it is a security property.**

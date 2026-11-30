@@ -18,14 +18,14 @@ func controlGrant(controls ...string) *store.Grant {
 // dynamically. The proxy adds the database-switch and bulk-copy checks to the
 // per-statement half; those are pinned in internal/proxy/mssql.
 func validateMSSQL(sql string, grant *store.Grant) error {
-	if err := ValidateQuery(sql, grant); err != nil {
+	if err := ValidateQuery(sql, SyntaxMSSQL, grant); err != nil {
 		return err
 	}
 
 	dyn, readable := MSSQLDynamicSQL(sql)
 
 	return ValidateDynamicSQL(dyn, readable, grant, func(text string) error {
-		return ValidateQuery(text, grant)
+		return ValidateQuery(text, SyntaxMSSQL, grant)
 	})
 }
 

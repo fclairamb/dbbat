@@ -40,8 +40,9 @@ var selectIntoOwners = []string{"SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"}
 // keyword.
 //
 // It fails closed: a quoted run left open reports true.
-func selectsIntoTable(s string, tsql bool) bool {
-	p := &useScanner{s: s, syntax: syntaxStandard}
+func selectsIntoTable(s string, syntax SQLSyntax) bool {
+	tsql := syntax == SyntaxMSSQL
+	p := &useScanner{s: s, syntax: syntax}
 	owners := []string{""}
 
 	for !p.eof() {
@@ -59,7 +60,7 @@ func selectsIntoTable(s string, tsql bool) bool {
 		}
 
 		if p.i > 0 {
-			if prev := p.s[p.i-1]; isUseNameByte(prev, syntaxStandard) || prev == '.' {
+			if prev := p.s[p.i-1]; isUseNameByte(prev, syntax) || prev == '.' {
 				p.i++
 
 				continue
@@ -107,9 +108,13 @@ func (p *useScanner) skipSelectIntoVerbatim(tsql bool) (bool, bool) {
 		return true, true
 	}
 
-	if c == '$' && !tsql && (p.i == 0 || !isPGIdentByte(p.s[p.i-1])) {
-		if end := skipPGDollar(p.s, p.i); end != p.i {
-			p.i = end + 1
+	if c == '$' && !tsql {
+		if end, isRun, err := lexPostgresRun(p.s, p.i); isRun {
+			if err != nil {
+				return false, false
+			}
+
+			p.i = end
 
 			return true, true
 		}

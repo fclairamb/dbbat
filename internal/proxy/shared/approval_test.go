@@ -112,7 +112,7 @@ func testGate(t *testing.T, patterns []string) (*ApprovalGate, *fakeApprovalStor
 		Registry:     reg,
 		Broker:       broker,
 		PollInterval: 10 * time.Millisecond,
-	}, ApprovalDialectStandard, grant, uuid.New(), user, "prod")
+	}, ApprovalDialectOracle, grant, uuid.New(), user, "prod")
 
 	return gate, st, reg
 }
@@ -122,7 +122,7 @@ func TestGateInactiveWithoutPatternsOrFlag(t *testing.T) {
 
 	grant := &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"(?i)DELETE"}}}
 
-	off := NewApprovalGate(ApprovalDeps{Enabled: false}, ApprovalDialectStandard, grant, uuid.New(), nil, "")
+	off := NewApprovalGate(ApprovalDeps{Enabled: false}, ApprovalDialectOracle, grant, uuid.New(), nil, "")
 	if off.Active() {
 		t.Fatal("gate must be inert when the feature flag is off")
 	}
@@ -131,7 +131,7 @@ func TestGateInactiveWithoutPatternsOrFlag(t *testing.T) {
 		t.Fatal("disabled gate matched")
 	}
 
-	empty := NewApprovalGate(ApprovalDeps{Enabled: true}, ApprovalDialectStandard, &store.Grant{Definition: &store.GrantDefinition{}}, uuid.New(), nil, "")
+	empty := NewApprovalGate(ApprovalDeps{Enabled: true}, ApprovalDialectOracle, &store.Grant{Definition: &store.GrantDefinition{}}, uuid.New(), nil, "")
 	if empty.Active() {
 		t.Fatal("gate with no patterns must be inert")
 	}
@@ -183,7 +183,7 @@ func TestGateMatchingIsCaseSensitiveWithoutTheInlineFlag(t *testing.T) {
 func TestGateSkipsUncompilablePattern(t *testing.T) {
 	t.Parallel()
 
-	gate := NewApprovalGate(ApprovalDeps{Enabled: true}, ApprovalDialectStandard, &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"(unclosed", `(?i)DROP`}}}, uuid.New(), nil, "")
+	gate := NewApprovalGate(ApprovalDeps{Enabled: true}, ApprovalDialectOracle, &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"(unclosed", `(?i)DROP`}}}, uuid.New(), nil, "")
 
 	if !gate.Active() {
 		t.Fatal("one bad pattern must not disable the gate")
@@ -463,7 +463,7 @@ func TestHoldFailsClosedWhenPersistFails(t *testing.T) {
 
 	gate := NewApprovalGate(ApprovalDeps{
 		Enabled: true, Store: st, Registry: approval.NewRegistry(), Broker: events.New(),
-	}, ApprovalDialectStandard, &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"x"}}}, uuid.New(), nil, "")
+	}, ApprovalDialectOracle, &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"x"}}}, uuid.New(), nil, "")
 
 	_, err := gate.Hold(context.Background(), HoldRequest{SQL: "x", Pattern: "x", Guard: NewLimitGuard(nil, nil, nil)})
 	if !errors.Is(err, ErrApprovalUnavailable) {
@@ -481,7 +481,7 @@ func TestHoldPublishesOnBothTopics(t *testing.T) {
 
 	gate := NewApprovalGate(ApprovalDeps{
 		Enabled: true, Store: st, Registry: reg, Broker: broker, PollInterval: 10 * time.Millisecond,
-	}, ApprovalDialectStandard, &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"(?i)DELETE"}}}, connUID, &store.User{UID: uuid.New(), Username: "alice"}, "prod")
+	}, ApprovalDialectOracle, &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{"(?i)DELETE"}}}, connUID, &store.User{UID: uuid.New(), Username: "alice"}, "prod")
 
 	sub := broker.Subscribe(func(string, *events.Event) bool { return true }, 64)
 	defer sub.Close()
@@ -551,21 +551,21 @@ func TestApprovalPatternsMatchCommentedStatements(t *testing.T) {
 		dialect ApprovalDialect
 		want    bool
 	}{
-		{"plain", "DELETE FROM orders WHERE id = 1", ApprovalDialectStandard, true},
-		{"empty block comment", "DELETE/**/FROM orders", ApprovalDialectStandard, true},
-		{"block comment", "DELETE /* x */ FROM orders", ApprovalDialectStandard, true},
-		{"line comment", "DELETE -- x\nFROM orders", ApprovalDialectStandard, true},
-		{"comment before table", "DELETE FROM /* x */ orders", ApprovalDialectStandard, true},
+		{"plain", "DELETE FROM orders WHERE id = 1", ApprovalDialectOracle, true},
+		{"empty block comment", "DELETE/**/FROM orders", ApprovalDialectOracle, true},
+		{"block comment", "DELETE /* x */ FROM orders", ApprovalDialectOracle, true},
+		{"line comment", "DELETE -- x\nFROM orders", ApprovalDialectOracle, true},
+		{"comment before table", "DELETE FROM /* x */ orders", ApprovalDialectOracle, true},
 		{"mysql hash comment", "DELETE # x\nFROM orders", ApprovalDialectMySQL, true},
 		{"mysql block comment", "DELETE/**/FROM orders", ApprovalDialectMySQL, true},
 		// MySQL runs the body of /*! … */: it stays in the matched text.
 		{"mysql executable comment", "DELETE /*!50000 FROM */ orders", ApprovalDialectMySQL, true},
 		// Positive controls: the raw text still matches as before.
-		{"pattern in a literal", "SELECT 'DELETE FROM orders'", ApprovalDialectStandard, true},
+		{"pattern in a literal", "SELECT 'DELETE FROM orders'", ApprovalDialectOracle, true},
 		// Open question of the spec, answered "keep": a comment holding the
 		// pattern text matches the raw text, so it is held as before the fix.
-		{"pattern only in a comment", "SELECT 1 /* DELETE FROM orders */", ApprovalDialectStandard, true},
-		{"unrelated", "SELECT 1", ApprovalDialectStandard, false},
+		{"pattern only in a comment", "SELECT 1 /* DELETE FROM orders */", ApprovalDialectOracle, true},
+		{"unrelated", "SELECT 1", ApprovalDialectOracle, false},
 		{"unrelated mysql", "SELECT 1 # nothing", ApprovalDialectMySQL, false},
 	}
 
@@ -593,7 +593,7 @@ func TestApprovalDialectMySQLHashIsNotStandardComment(t *testing.T) {
 
 	compiled := CompileApprovalPatterns([]string{deleteOrdersPattern})
 
-	if _, ok := compiled.MatchDialect("DELETE # x\nFROM orders", ApprovalDialectStandard); ok {
+	if _, ok := compiled.MatchDialect("DELETE # x\nFROM orders", ApprovalDialectOracle); ok {
 		t.Fatal("standard dialect treated # as a comment")
 	}
 }
@@ -620,7 +620,7 @@ func TestGateMatchUsesItsDialect(t *testing.T) {
 
 	grant := &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{deleteOrdersPattern}}}
 
-	pg := NewApprovalGate(ApprovalDeps{Enabled: true}, ApprovalDialectStandard, grant, uuid.New(), nil, "")
+	pg := NewApprovalGate(ApprovalDeps{Enabled: true}, ApprovalDialectOracle, grant, uuid.New(), nil, "")
 	if _, ok := pg.Match("DELETE /* x */ FROM orders"); !ok {
 		t.Fatal("standard gate let a block comment evade the pattern")
 	}
