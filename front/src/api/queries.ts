@@ -1132,6 +1132,20 @@ export function useConnections(filters?: SessionFilters & {
   });
 }
 
+/** Thrown by detail fetches so a page can tell a 404 from a failed request. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status?: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const isNotFoundError = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 404;
+
 export function useConnection(uid: string) {
   return useQuery({
     queryKey: ["connections", uid],
@@ -1140,7 +1154,10 @@ export function useConnection(uid: string) {
         params: { path: { uid } },
       });
       if (response.error || !response.data) {
-        throw new Error(response.error?.message || "Failed to load connection");
+        throw new ApiError(
+          response.error?.message || "Failed to load connection",
+          response.response?.status,
+        );
       }
       return response.data;
     },
@@ -1266,7 +1283,10 @@ export function useQueryDetails(uid: string) {
         params: { path: { uid } },
       });
       if (response.error || !response.data) {
-        throw new Error(response.error?.message || "Failed to load query");
+        throw new ApiError(
+          response.error?.message || "Failed to load query",
+          response.response?.status,
+        );
       }
       return response.data;
     },

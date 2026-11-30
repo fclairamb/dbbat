@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { SearchX } from "lucide-react";
+import { CircleAlert, SearchX } from "lucide-react";
 import { DetailHeader, useCurrentPathname } from "@/components/shared/DetailHeader";
 import { Button } from "@/components/ui/button";
 import { useBreadcrumbTitle } from "@/contexts/BreadcrumbContext";
@@ -156,6 +156,47 @@ export function EntityNotFound({
       <Button asChild variant="outline">
         <Link to={backTo}>{backLabel}</Link>
       </Button>
+    </div>
+  );
+}
+
+/**
+ * Shown when a detail or edit page could not load its record because the
+ * request failed (429, 500, network). Not "not found": the record may well
+ * exist. Offers a retry and the same link back as EntityNotFound.
+ */
+export function LoadError({
+  what,
+  error,
+  onRetry,
+  backTo,
+  backLabel,
+}: {
+  what: string;
+  error: unknown;
+  onRetry: () => void;
+  backTo: string;
+  backLabel: string;
+}) {
+  useBreadcrumbTitle(useCurrentPathname(), "Error");
+  return (
+    <div
+      className="flex flex-col items-center gap-3 py-16 text-center"
+      data-testid="load-error"
+    >
+      <CircleAlert className="h-10 w-10 text-destructive" />
+      <h1 className="text-xl font-semibold">Could not load {what}</h1>
+      <p className="text-sm text-muted-foreground" data-testid="load-error-message">
+        {error instanceof Error ? error.message : "The request failed."}
+      </p>
+      <div className="flex gap-2">
+        <Button onClick={onRetry} data-testid="load-error-retry">
+          Retry
+        </Button>
+        <Button asChild variant="outline">
+          <Link to={backTo}>{backLabel}</Link>
+        </Button>
+      </div>
     </div>
   );
 }

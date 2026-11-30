@@ -6,9 +6,10 @@ import {
   useConnection,
   useUsers,
   useDatabases,
+  isNotFoundError,
 } from "@/api";
 import { DetailHeader } from "@/components/shared/DetailHeader";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader, LoadingSpinner } from "@/components/shared/LoadingSpinner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
@@ -39,7 +40,12 @@ export const Route = createFileRoute("/_authenticated/queries/$uid")({
 function QueryDetailPage() {
   const { user } = useAuth();
   const { uid } = Route.useParams();
-  const { data: query, isLoading: isLoadingQuery } = useQueryDetails(uid);
+  const {
+    data: query,
+    isLoading: isLoadingQuery,
+    error: queryError,
+    refetch: refetchQuery,
+  } = useQueryDetails(uid);
   const { data: connection } = useConnection(query?.connection_id ?? "");
   const { data: users } = useUsers();
   const { data: databases } = useDatabases();
@@ -93,6 +99,18 @@ function QueryDetailPage() {
 
   if (isLoadingQuery) {
     return <PageLoader />;
+  }
+
+  if (queryError && !isNotFoundError(queryError)) {
+    return (
+      <LoadError
+        what="query"
+        error={queryError}
+        onRetry={() => void refetchQuery()}
+        backTo="/queries"
+        backLabel="Back to queries"
+      />
+    );
   }
 
   if (!query) {

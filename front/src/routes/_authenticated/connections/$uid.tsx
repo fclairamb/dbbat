@@ -7,9 +7,10 @@ import {
   useDatabases,
   useDownloadConnectionDump,
   useTerminateConnection,
+  isNotFoundError,
 } from "@/api";
 import { DetailHeader } from "@/components/shared/DetailHeader";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader } from "@/components/shared/LoadingSpinner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -98,8 +99,12 @@ export const Route = createFileRoute("/_authenticated/connections/$uid")({
 function ConnectionDetailPage() {
   const { uid } = Route.useParams();
   const { isAdmin } = useAuth();
-  const { data: connection, isLoading: isLoadingConnection } =
-    useConnection(uid);
+  const {
+    data: connection,
+    isLoading: isLoadingConnection,
+    error: connectionError,
+    refetch: refetchConnection,
+  } = useConnection(uid);
   const { data: users, isLoading: isLoadingUsers } = useUsers();
   const { data: databases, isLoading: isLoadingDatabases } = useDatabases();
   const queryClient = useQueryClient();
@@ -143,6 +148,18 @@ function ConnectionDetailPage() {
 
   if (isLoadingConnection || isLoadingUsers || isLoadingDatabases) {
     return <PageLoader />;
+  }
+
+  if (connectionError && !isNotFoundError(connectionError)) {
+    return (
+      <LoadError
+        what="connection"
+        error={connectionError}
+        onRetry={() => void refetchConnection()}
+        backTo="/connections"
+        backLabel="Back to connections"
+      />
+    );
   }
 
   if (!connection) {

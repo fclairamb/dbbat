@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useParameters } from "@/api";
 import { AccessDenied } from "@/components/shared/AccessDenied";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader } from "@/components/shared/LoadingSpinner";
 import { ParameterForm } from "@/components/settings/ParameterForm";
 import { useAuth } from "@/contexts/AuthContext";
@@ -16,10 +16,25 @@ function EditParameterPage() {
   const { key } = Route.useParams();
   const { user } = useAuth();
   const isAdmin = user?.roles?.includes("admin") ?? false;
-  const { data: params, isLoading } = useParameters();
+  const {
+    data: params,
+    isLoading,
+    error: loadError,
+    refetch,
+  } = useParameters();
 
   if (!isAdmin) return <AccessDenied requiredRole="admin" />;
   if (isLoading) return <PageLoader />;
+  if (loadError)
+    return (
+      <LoadError
+        what="parameter"
+        error={loadError}
+        onRetry={() => void refetch()}
+        backTo="/settings"
+        backLabel="Back to settings"
+      />
+    );
 
   // The router hands the segment over decoded on a client-side navigation and,
   // depending on the reload path, still percent-encoded: accept both.
