@@ -30,3 +30,7 @@ So with a row `Name = orders`, `DatabaseName = orders_prod`, a user granted that
 ## Open questions
 
 - Rewrite the alias (keeps clients working) or refuse it (stricter, breaks clients)? Recommended: rewrite.
+
+## Resolved open questions
+
+- Rewrite the alias to the configured upstream database (keeps clients working); do not refuse it. (autopilot: recommended answer)

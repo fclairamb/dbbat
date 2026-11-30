@@ -35,3 +35,7 @@ Found by the security scan of 2026-11-30 (finding L2). Severity: Low. Any user w
 ## Open questions
 
 - `getParameter` / `hostInfo`: keep (drivers and tools ask for them) or narrow `getParameter` to an allowlist of parameter names? Recommended: narrow `getParameter` to the names the recorded clients send, keep `hostInfo`.
+
+## Resolved open questions
+
+- Narrow `getParameter` to an allowlist of the parameter names the recorded clients send; keep `hostInfo`. (autopilot: recommended answer)

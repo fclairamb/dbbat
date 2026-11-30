@@ -34,3 +34,7 @@ Under a full-write grant, both forward a `USE otherdb` that dbbat never sees. Th
 ## Open questions
 
 - Step 3 (end the session on an observed database change): do it now, or only steps 1–2? Recommended: do it. It is the only check that does not depend on spelling.
+
+## Resolved open questions
+
+- Do step 3 now: end the session on an observed database change. (autopilot: recommended answer)

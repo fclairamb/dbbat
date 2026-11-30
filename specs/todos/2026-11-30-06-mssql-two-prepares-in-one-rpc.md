@@ -30,3 +30,7 @@ So a message that prepares A then B maps A's handle to B's text. Every later `sp
 ## Open questions
 
 - Pair by position (step 1) or refuse multi-prepare messages (step 3)? Recommended: pair by position, falling back to refusal when the counts do not match.
+
+## Resolved open questions
+
+- Pair by position (step 1), falling back to refusal of the message when the counts do not match. (autopilot: recommended answer)
