@@ -350,6 +350,16 @@ listens on **upgrades successfully** and only then reports the failure there. It
 is drained for the life of the connection and its message is surfaced in place
 of the otherwise unexplained EOF.
 
+One tunnel (API client, token and TLS material) is pooled per cluster row, and
+an edit of that row takes effect on the **next session**: every dial checks the
+row's `updated_at` (and the bastion's, for a cluster behind one), and rebuilds
+the tunnel when it moved. A rotated token, a replaced `k8s_ca_cert`,
+`k8s_reset_learned_ca_cert` or turning `k8s_insecure_skip_tls_verify` off all
+apply without a restart, on every replica. Sessions already open keep their own
+upgraded connection. The TOFU pin dbbat records itself does not count as an
+edit. A dial that fails with a 401, a 403 or a CA pin mismatch re-reads the row
+once and, if it was edited in the meantime, retries on a rebuilt tunnel.
+
 All of `k8s.io/client-go` is confined to `internal/proxy/upstream/kubernetes*.go`
 so the dependency tree it drags in touches exactly one package.
 

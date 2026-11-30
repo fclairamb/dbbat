@@ -100,6 +100,8 @@ DBBat keeps a **1:1 mapping between client sessions and upstream database connec
 
 The SSH *transport* is different: connections to a given bastion are pooled and shared. Many proxied sessions routed through the same bastion multiplex over one SSH connection rather than each paying a fresh SSH handshake. The pool is keyed per bastion.
 
+An edit of a bastion row (host, port, key, password, pinned host key, or the hop it goes through) takes effect on the **next session**: every dial checks the row's `updated_at`, and a pooled connection built from an older version of the row (or of any bastion in its jump chain) is replaced. This holds across replicas, since each one re-reads the row. Sessions already open on the old connection keep running until they end; the old SSH connection is closed with its last session.
+
 ## Bastions Are Not Targets
 
 SSH servers are deliberately kept out of every context where a database target is expected:

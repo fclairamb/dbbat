@@ -60,6 +60,16 @@ type DynamicSQL struct {
 	// statement is checked instead. The body is invisible to dbbat, so whether
 	// it is refused is a grant question, exactly as for an RPC.
 	Procedure bool
+	// DelimitedSQLProcedure reports that one of the Opaque forms is a
+	// SQL-carrying system procedure named behind a delimiter
+	// (`EXEC [sp_executesql] N'…'`, `EXEC "sys"."sp_executesql" …`): the
+	// statement is a literal the client wrote, and dbbat did not read it only
+	// because of how the procedure is spelled. The MSSQL proxy refuses that
+	// under every grant, since a statement it cannot read is one it cannot check
+	// for a database switch. `EXEC sp_executesql @sql`, whose text is built at
+	// run time, is Opaque without this flag: that is the grant's call, as for
+	// `EXEC(@sql)`. Always false outside T-SQL.
+	DelimitedSQLProcedure bool
 }
 
 // MSSQLDynamicSQL reads every dynamic-SQL form in a T-SQL batch whose text dbbat
@@ -147,6 +157,12 @@ func mssqlDynamicSQL(sql string) (DynamicSQL, bool) {
 			// Dynamic SQL whose text the server builds at run time. Recorded, not
 			// refused here: the refusal is the grant's call.
 			dyn.Opaque = true
+
+			if kw == kwExec || kw == kwExecute {
+				if targets, delimited := p.execTargetsSQLProcedure(); targets && delimited {
+					dyn.DelimitedSQLProcedure = true
+				}
+			}
 
 		case dynamicNotDynamic:
 			// Not dynamic SQL at all (a bare `EXEC dbo.p`): a procedure call

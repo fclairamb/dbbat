@@ -118,6 +118,16 @@ var (
 	ErrDatabaseSwitchBlocked = errors.New(
 		"dbbat: switching database is not permitted through dbbat: your grant covers " +
 			"this database only, so connect again naming the other dbbat entry")
+	// ErrUncheckableSQLProcedure — a request runs a statement through a
+	// SQL-carrying system procedure (sp_executesql, sp_prepare, …) and dbbat
+	// could not read that statement: the procedure is named behind a delimiter
+	// in a batch (`EXEC [sp_executesql] N'…'`), or an RPC calling it carries no
+	// statement dbbat can decode. Refused under every grant, like the database
+	// switch it might hide. See docs/mssql.md.
+	ErrUncheckableSQLProcedure = errors.New(
+		"dbbat: this request runs a statement through a system procedure that dbbat " +
+			"cannot read, so it cannot check that it stays on this database: " +
+			"call sp_executesql by its plain name with the statement as text")
 	// ErrMalformedRequest — a SQLBatch or RPC message could not be parsed.
 	// Refused rather than relayed: an unparseable request is one dbbat cannot
 	// enforce a grant on.

@@ -68,10 +68,25 @@ type resultAccountant struct {
 
 	failure *tdsMessage
 
+	// switchedTo is the database an ENVCHANGE in this message moved the
+	// session to, when that is not the session's own; see checkEnvChange.
+	switchedTo string
+	switched   bool
+
 	// handle is the first integer RETURNVALUE of the message, which for a
-	// prepare form is the prepared-statement handle.
+	// single prepare form is the prepared-statement handle.
 	handle    int64
 	haveHandl bool
+
+	// procsDone counts the DONEPROC tokens seen so far: in a response to an
+	// RPC message, each request's part ends on one, so it is the index of the
+	// request the tokens being read answer.
+	procsDone int
+	// requestHandles is the first integer RETURNVALUE of each request's part
+	// of the response, keyed by request index. handlesOverflow is set once it
+	// would grow past maxRequestHandles, which voids every pairing.
+	requestHandles  map[int]int64
+	handlesOverflow bool
 
 	tail messageTail
 }
@@ -173,6 +188,11 @@ func (a *resultAccountant) feed(ctx context.Context, payload []byte) {
 		case err == nil:
 			a.buf = a.buf[next:]
 
+			if a.switched {
+				a.switched = false
+				a.session.onDatabaseSwitched(ctx, a.switchedTo)
+			}
+
 		case errors.Is(err, errNeedMore):
 			if len(a.buf) > maxAccountBuffer {
 				a.desync(ctx, err)
@@ -270,6 +290,10 @@ func (a *resultAccountant) consumeUShortToken(token byte, buf []byte) (int, erro
 		return 0, errNeedMore
 	}
 
+	if token == tokenEnvChange {
+		a.checkEnvChange(buf[3:total])
+	}
+
 	if token == tokenError && a.failure == nil {
 		if msg, err := parseInfoBody(buf[3:total]); err == nil {
 			a.failure = &msg
@@ -277,6 +301,23 @@ func (a *resultAccountant) consumeUShortToken(token byte, buf []byte) (int, erro
 	}
 
 	return total, nil
+}
+
+// checkEnvChange reads an ENVCHANGE body and flags a database change to
+// anything but the session's own database.
+//
+// This is the backstop behind checkDatabaseSwitch: whatever spelling moved the
+// session, SQL Server reports the move here, and it is the only check that does
+// not depend on dbbat having read the statement. Body: type (BYTE), then the new
+// value as a B_VARCHAR (BYTE character count, UCS-2LE), then the old one.
+func (a *resultAccountant) checkEnvChange(body []byte) {
+	name, ok := envChangeDatabaseName(body)
+	if !ok || a.session.isOwnDatabase(name) {
+		return
+	}
+
+	a.switchedTo = name
+	a.switched = true
 }
 
 // consumeULongToken handles the two tokens framed with a DWORD length.
@@ -317,6 +358,10 @@ func (a *resultAccountant) consumeDone(token byte, buf []byte) (int, error) {
 	if done.HasCount && token != tokenDoneProc {
 		a.doneRows += done.RowCount
 		a.haveCount = true
+	}
+
+	if token == tokenDoneProc {
+		a.procsDone++
 	}
 
 	return total, nil
@@ -526,7 +571,8 @@ func (a *resultAccountant) capture(values []any) {
 }
 
 // consumeReturnValue parses a RETURNVALUE token, keeping the first integer one
-// because that is where a prepare form returns its statement handle.
+// of the message and of each request's part of it, because that is where a
+// prepare form returns its statement handle.
 func (a *resultAccountant) consumeReturnValue(buf []byte) (int, error) {
 	const ordinalLen = 2
 
@@ -560,14 +606,88 @@ func (a *resultAccountant) consumeReturnValue(buf []byte) (int, error) {
 		return 0, incompleteAs(err)
 	}
 
-	if !a.haveHandl && !isNull {
+	if !isNull {
 		if v, ok := integerValue(raw).(int64); ok {
-			a.handle = v
-			a.haveHandl = true
+			a.recordHandle(v)
 		}
 	}
 
 	return pos, nil
+}
+
+// maxRequestHandles bounds requestHandles against an upstream that answers
+// with an endless stream of procedure results.
+const maxRequestHandles = 4096
+
+// recordHandle keeps an integer RETURNVALUE if it is the first of the message
+// or of the request part it belongs to.
+func (a *resultAccountant) recordHandle(v int64) {
+	if !a.haveHandl {
+		a.handle = v
+		a.haveHandl = true
+	}
+
+	if _, seen := a.requestHandles[a.procsDone]; seen || a.handlesOverflow {
+		return
+	}
+
+	if len(a.requestHandles) >= maxRequestHandles {
+		a.handlesOverflow = true
+
+		return
+	}
+
+	if a.requestHandles == nil {
+		a.requestHandles = make(map[int]int64)
+	}
+
+	a.requestHandles[a.procsDone] = v
+}
+
+// bindPrepared remembers the handles this response returned against the
+// statements prepares says they were prepared with, pairing them by position:
+// the N-th request's handle is the first integer RETURNVALUE of the N-th
+// request's part of the response.
+//
+// A single-request message keeps the message's first integer RETURNVALUE. For
+// a message of several requests, the pairing must be one-to-one or nothing is
+// remembered: a later sp_execute of an unknown handle then fails closed under a
+// restrictive grant, which beats logging and approving it as another statement.
+func (a *resultAccountant) bindPrepared(prepares []string) {
+	s := a.session
+
+	if len(prepares) == 1 {
+		if prepares[0] != "" && a.haveHandl {
+			s.rememberPrepared(a.handle, prepares[0])
+		}
+
+		return
+	}
+
+	if a.handlesOverflow || a.procsDone != len(prepares) {
+		return
+	}
+
+	seen := make(map[int64]bool, len(prepares))
+
+	for i, sql := range prepares {
+		if sql == "" {
+			continue
+		}
+
+		handle, ok := a.requestHandles[i]
+		if !ok || handle == 0 || seen[handle] {
+			return
+		}
+
+		seen[handle] = true
+	}
+
+	for i, sql := range prepares {
+		if sql != "" {
+			s.rememberPrepared(a.requestHandles[i], sql)
+		}
+	}
 }
 
 // finish records the statement this response answered.
@@ -591,8 +711,8 @@ func (a *resultAccountant) finish(ctx context.Context) {
 		return
 	}
 
-	if pending.prepareFor != "" && a.haveHandl {
-		s.rememberPrepared(a.handle, pending.prepareFor)
+	if pending.prepares != nil {
+		a.bindPrepared(pending.prepares)
 	}
 
 	outcome := queryOutcome{

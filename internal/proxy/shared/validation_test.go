@@ -1604,3 +1604,85 @@ func TestValidateOracleQuery_CallUnderBlockDDL(t *testing.T) {
 		require.NoError(t, ValidateOracleQuery(sql, blockDDL), "block_ddl: %s", sql)
 	}
 }
+
+// After authentication, a SASL exchange is never forwarded: it would run
+// against the upstream accounts with dbbat's connection, unthrottled. Refused
+// under every grant, on every database.
+func TestValidateMongoCommand_PostAuthSASLRefused(t *testing.T) {
+	t.Parallel()
+
+	db := &store.Server{Name: "app", DatabaseName: "app"}
+	full := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{}}}
+	readOnly := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
+
+	for _, cmd := range []string{"saslStart", "saslContinue"} {
+		for _, dbName := range []string{"admin", "app", "$external"} {
+			body := mongoBody(t, bson.D{
+				{Key: cmd, Value: 1},
+				{Key: "mechanism", Value: "PLAIN"},
+				{Key: "payload", Value: bson.Binary{Data: []byte("\x00root\x00guess")}},
+				{Key: "$db", Value: dbName},
+			})
+			require.ErrorIs(t, ValidateMongoCommand(cmd, dbName, body, db, full), ErrMongoReauthNotSupported, cmd+"@"+dbName)
+			require.ErrorIs(t, ValidateMongoCommand(cmd, dbName, body, db, readOnly), ErrMongoReauthNotSupported, cmd+"@"+dbName)
+		}
+	}
+}
+
+// getLog is allowed only for startupWarnings: "global" is mongod's log ring,
+// every client and every database.
+func TestValidateMongoCommand_GetLogNarrowed(t *testing.T) {
+	t.Parallel()
+
+	db := &store.Server{Name: "app", DatabaseName: "app"}
+	readOnly := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
+
+	getLog := func(v any) bson.Raw {
+		return mongoBody(t, bson.D{{Key: "getLog", Value: v}, {Key: "$db", Value: "admin"}})
+	}
+
+	require.NoError(t, ValidateMongoCommand("getLog", "admin", getLog("startupWarnings"), db, readOnly))
+
+	for _, v := range []any{"global", "*", "", 1, bson.D{}} {
+		require.ErrorIs(t, ValidateMongoCommand("getLog", "admin", getLog(v), db, readOnly),
+			ErrMongoDiagnosticNotPermitted, "getLog: %v", v)
+	}
+}
+
+// getParameter is allowed only for the parameter names clients send; "*" and
+// allParameters read every server parameter.
+func TestValidateMongoCommand_GetParameterNarrowed(t *testing.T) {
+	t.Parallel()
+
+	db := &store.Server{Name: "app", DatabaseName: "app"}
+	readOnly := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
+
+	lsid := bson.D{{Key: "id", Value: bson.Binary{Subtype: 4, Data: make([]byte, 16)}}}
+
+	allowed := []bson.D{
+		{{Key: "getParameter", Value: 1}, {Key: "featureCompatibilityVersion", Value: 1}, {Key: "lsid", Value: lsid}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: 1}, {Key: "authenticationMechanisms", Value: 1}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: bson.D{{Key: "showDetails", Value: true}}}, {Key: "featureCompatibilityVersion", Value: 1}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: bson.D{{Key: "allParameters", Value: false}}}, {Key: "featureCompatibilityVersion", Value: 1}, {Key: "$db", Value: "admin"}},
+	}
+	for _, d := range allowed {
+		require.NoError(t, ValidateMongoCommand("getParameter", "admin", mongoBody(t, d), db, readOnly), "%v", d)
+	}
+
+	refused := []bson.D{
+		{{Key: "getParameter", Value: "*"}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: bson.D{{Key: "allParameters", Value: true}}}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: bson.D{{Key: "allParameters", Value: true}}}, {Key: "featureCompatibilityVersion", Value: 1}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: 1}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: 1}, {Key: "auditAuthorizationSuccess", Value: 1}, {Key: "$db", Value: "admin"}},
+		{{Key: "getParameter", Value: 1}, {Key: "featureCompatibilityVersion", Value: 1}, {Key: "logLevel", Value: 1}, {Key: "$db", Value: "admin"}},
+	}
+	for _, d := range refused {
+		require.ErrorIs(t, ValidateMongoCommand("getParameter", "admin", mongoBody(t, d), db, readOnly),
+			ErrMongoDiagnosticNotPermitted, "%v", d)
+	}
+
+	// hostInfo stays allowed.
+	require.NoError(t, ValidateMongoCommand("hostInfo", "admin",
+		mongoBody(t, bson.D{{Key: "hostInfo", Value: 1}, {Key: "$db", Value: "admin"}}), db, readOnly))
+}

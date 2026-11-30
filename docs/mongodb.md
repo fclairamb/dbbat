@@ -222,10 +222,20 @@ The command name is the first key of the `OP_MSG` kind-0 body. Classification
 - **Write**: `insert`, `update`, `delete`, `findAndModify`, `bulkWrite`.
 - **DDL**: `create`, `drop`, `dropDatabase`, `createIndexes`, `dropIndexes`,
   `collMod`, `renameCollection`, `convertToCapped`.
-- **Diagnostics (always allowed post-auth)**: `hello`/`isMaster`/`ismaster`,
+- **Diagnostics (allowed post-auth under every grant)**: `hello`/`isMaster`/`ismaster`,
   `ping`, `buildInfo`, `whatsmyuri`, `connectionStatus`, `getParameter`,
-  `getLog`, `hostInfo`, `atlasVersion`, `endSessions`, `saslStart`,
-  `saslContinue`.
+  `getLog`, `hostInfo`, `atlasVersion`, `endSessions`. Two are
+  argument-checked, because their server-wide forms reach past the grant:
+  `getLog` only for `startupWarnings` (what mongosh asks on connect; `global`
+  is mongod's log ring, every client and every database), and `getParameter`
+  only for the names clients send (`featureCompatibilityVersion`,
+  `authenticationMechanisms`, `enableTestCommands`; `"*"` and
+  `allParameters: true` are refused).
+- **Re-authentication**: after login, `saslStart` / `saslContinue` are
+  answered by dbbat with `Unauthorized` (13) and never forwarded — forwarded,
+  they would run SASL exchanges against the *upstream* accounts over dbbat's
+  connection, with no throttle. The refusal is recorded as
+  `saslStart (redacted)`, without the payload.
 - **Always blocked**: `createUser`, `updateUser`, `dropUser`,
   `dropAllUsersFromDatabase`, `grantRolesToUser`, `revokeRolesFromUser`,
   `createRole`, `updateRole`, `dropRole`, `shutdown`, `replSetReconfig`,
@@ -238,7 +248,15 @@ The command name is the first key of the `OP_MSG` kind-0 body. Classification
 
 Allow the configured database (its dbbat `Name` or upstream `DatabaseName`);
 allow `admin` only for the diagnostics set; deny `local`, `config`, and any
-other database. `listDatabases` is **allowed but filtered**: the reply's
+other database.
+
+The dbbat `Name` is an alias: mongod does not know it. When a command addresses
+it (`$db`, or a pipeline stage's `{db: …}` target, see below) and it differs
+from the row's `DatabaseName`, dbbat rewrites it to `DatabaseName` in the
+forwarded copy, so a client that puts the alias in its URI path reaches the
+database the row names, never an upstream database that happens to share the
+alias. A `$db` equal to `DatabaseName`, or `admin`, is forwarded unchanged; the
+recorded query keeps the client's text. `listDatabases` is **allowed but filtered**: the reply's
 `databases` array is rewritten to just the grant's target database (with
 `totalSize`/`totalSizeMb` recomputed), so no cluster-wide database list leaks.
 

@@ -113,6 +113,18 @@ var (
 	ErrMongoCommandBlocked  = errors.New("dbbat: command not permitted through dbbat")
 	ErrMongoUnknownCommand  = errors.New("dbbat: command not on the proxy allowlist")
 	ErrMongoDatabaseBlocked = errors.New("dbbat: access to this database is not permitted")
+	// ErrMongoReauthNotSupported — a saslStart/saslContinue after the session
+	// authenticated. dbbat answers it itself: forwarded, it would run a SASL
+	// exchange against the *upstream* accounts with dbbat's connection, an
+	// unthrottled guessing oracle for their passwords.
+	ErrMongoReauthNotSupported = errors.New("dbbat: the session is already authenticated; " +
+		"re-authentication through dbbat is not supported")
+	// ErrMongoDiagnosticNotPermitted — a diagnostic command whose arguments
+	// reach past the client's own connection: getLog other than
+	// startupWarnings (the server-wide log ring), or getParameter for anything
+	// but the parameters drivers and tools ask for.
+	ErrMongoDiagnosticNotPermitted = errors.New("dbbat: this form of the diagnostic command is not " +
+		"permitted through dbbat")
 	// ErrMongoPipelineNotCheckable — the aggregation pipeline could not be fully
 	// inspected (too deeply nested, or a stage dbbat cannot parse), so the
 	// databases it names cannot be established. Refused rather than forwarded:
@@ -1019,14 +1031,45 @@ var mongoDDLCommands = map[string]bool{
 	"dropIndexes": true, "collMod": true, "renameCollection": true, "convertToCapped": true,
 }
 
-// Diagnostics — always allowed post-auth. Includes the set a real mongosh
-// session emits on connect.
+// Diagnostics — allowed post-auth under every grant, on the granted database
+// and on admin. Includes the set a real mongosh session emits on connect. Two
+// of them are argument-checked (validateMongoDiagnostic): getLog only for
+// startupWarnings, getParameter only for mongoDiagnosticParameters.
+//
+// saslStart / saslContinue are deliberately absent: before authentication the
+// MongoDB proxy answers them itself (scram_server.go, auth.go), and after it
+// they are refused (ErrMongoReauthNotSupported), never forwarded.
 var mongoDiagnosticCommands = map[string]bool{
 	"hello": true, "isMaster": true, "ismaster": true, "ping": true,
 	"buildInfo": true, "buildinfo": true, "whatsmyuri": true,
 	"connectionStatus": true, "getParameter": true, "getLog": true,
 	"hostInfo": true, "atlasVersion": true, "endSessions": true,
-	"saslStart": true, "saslContinue": true,
+}
+
+// mongoReauthCommands are the SASL exchange commands, refused post-auth.
+var mongoReauthCommands = map[string]bool{"saslStart": true, "saslContinue": true}
+
+// mongoDiagnosticGetLogs are the getLog values allowed: what mongosh asks for
+// on connect. "global" is mongod's recent log ring — every client, every
+// database — the cross-database disclosure the $db policy refuses.
+var mongoDiagnosticGetLogs = map[string]bool{"startupWarnings": true}
+
+// mongoDiagnosticParameters are the getParameter names allowed: those mongosh,
+// Compass and the drivers send. getParameter: "*" and allParameters are refused.
+var mongoDiagnosticParameters = map[string]bool{
+	"featureCompatibilityVersion": true,
+	"authenticationMechanisms":    true,
+	"enableTestCommands":          true,
+}
+
+// mongoGenericCommandFields are the fields any command body may carry besides
+// its own arguments (session, API version, read/write concerns…). They are not
+// parameter names for getParameter.
+var mongoGenericCommandFields = map[string]bool{
+	"lsid": true, "txnNumber": true, "autocommit": true, "startTransaction": true,
+	"comment": true, "maxTimeMS": true, "apiVersion": true, "apiStrict": true,
+	"apiDeprecationErrors": true, "readConcern": true, "writeConcern": true,
+	"readPreference": true,
 }
 
 // Always-blocked commands (user/role management, cluster admin, RCE surface).
@@ -1344,6 +1387,10 @@ func ValidateMongoCommand(cmd, dbName string, body bson.Raw, db *store.Server, g
 		return err
 	}
 
+	if mongoReauthCommands[cmd] {
+		return ErrMongoReauthNotSupported
+	}
+
 	class := classifyMongoCommand(cmd, scan)
 
 	switch class {
@@ -1370,7 +1417,11 @@ func ValidateMongoCommand(cmd, dbName string, body bson.Raw, db *store.Server, g
 		if grant.IsReadOnly() {
 			return ErrMongoReadOnly
 		}
-	case classRead, classDiagnostic:
+	case classDiagnostic:
+		if err := validateMongoDiagnostic(cmd, body); err != nil {
+			return err
+		}
+	case classRead:
 		// allowed; fall through to the $db check
 	}
 
@@ -1379,6 +1430,80 @@ func ValidateMongoCommand(cmd, dbName string, body bson.Raw, db *store.Server, g
 	}
 
 	return validateMongoPipelineTargets(scan, db)
+}
+
+// validateMongoDiagnostic checks the arguments of the diagnostics whose answer
+// can reach past the client's own connection. The others take no argument that
+// matters and pass.
+func validateMongoDiagnostic(cmd string, body bson.Raw) error {
+	switch cmd {
+	case "getLog":
+		name, ok := body.Lookup("getLog").StringValueOK()
+		if !ok || !mongoDiagnosticGetLogs[name] {
+			return ErrMongoDiagnosticNotPermitted
+		}
+	case "getParameter":
+		return validateMongoGetParameter(body)
+	}
+
+	return nil
+}
+
+// validateMongoGetParameter allows {getParameter: 1, <name>: 1, …} — or the
+// document form {getParameter: {showDetails: …}, <name>: 1} — when every name
+// is in mongoDiagnosticParameters. "*" and allParameters read every server
+// parameter and are refused, and so is a getParameter that names none.
+func validateMongoGetParameter(body bson.Raw) error {
+	elems, err := body.Elements()
+	if err != nil || len(elems) == 0 {
+		return ErrMongoDiagnosticNotPermitted
+	}
+
+	head := elems[0].Value()
+
+	if _, isString := head.StringValueOK(); isString {
+		return ErrMongoDiagnosticNotPermitted // getParameter: "*"
+	}
+
+	if opts, isDoc := head.DocumentOK(); isDoc {
+		if all := opts.Lookup("allParameters"); all.Type != bsonTypeAbsent && !isFalsy(all) {
+			return ErrMongoDiagnosticNotPermitted
+		}
+	}
+
+	named := 0
+
+	for _, e := range elems[1:] {
+		key := e.Key()
+		if strings.HasPrefix(key, "$") || mongoGenericCommandFields[key] {
+			continue
+		}
+
+		if !mongoDiagnosticParameters[key] {
+			return ErrMongoDiagnosticNotPermitted
+		}
+
+		named++
+	}
+
+	if named == 0 {
+		return ErrMongoDiagnosticNotPermitted
+	}
+
+	return nil
+}
+
+// isFalsy reports whether a BSON value is false, zero or null.
+func isFalsy(v bson.RawValue) bool {
+	if b, ok := v.BooleanOK(); ok {
+		return !b
+	}
+
+	if n, ok := v.AsInt64OK(); ok {
+		return n == 0
+	}
+
+	return v.Type == bson.TypeNull
 }
 
 // validateMongoPipelineTargets holds every database a pipeline stage names to

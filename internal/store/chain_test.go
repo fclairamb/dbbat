@@ -3385,3 +3385,163 @@ func TestQueryChainLegacyUnchainedHeldStatementIsNotABreak(t *testing.T) {
 	require.Nil(t, one.Break, "%v", one.Break)
 	require.Equal(t, int64(2), one.Verified)
 }
+
+// insertUnchainedCapturedRow writes a captured row straight into query_rows,
+// with no MAC — what someone with write access to the store, but not the key,
+// can do.
+func insertUnchainedCapturedRow(
+	t *testing.T, ctx context.Context, store *Store, queryUID uuid.UUID, number int,
+) uuid.UUID {
+	t.Helper()
+
+	data := json.RawMessage(fmt.Sprintf(`{"n":%d,"forged":true}`, number))
+	row := QueryRowModel{
+		UID:          uuid.Must(uuid.NewV7()),
+		QueryID:      queryUID,
+		RowNumber:    number,
+		RowData:      data,
+		RowSizeBytes: int64(len(data)),
+	}
+
+	_, err := store.db.NewInsert().Model(&row).Exec(ctx)
+	require.NoError(t, err, "inserting an unchained captured row")
+
+	return row.UID
+}
+
+// TestRowChainUnchainedRowInASealedCaptureIsABreak: a MAC-less row added to a
+// sealed capture used to read as one more pre-migration row, while the API
+// served it as part of the statement's captured result.
+func TestRowChainUnchainedRowInASealedCaptureIsABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	query := captureQuery(t, ctx, store, "rows_forged_tail")
+	storeChainedRows(t, ctx, store, query.UID, 1, 2, 3)
+	require.NoError(t, store.SealQueryRowChain(ctx, query.UID))
+	store.FlushRowSeals(ctx)
+
+	forged := insertUnchainedCapturedRow(t, ctx, store, query.UID, 4)
+
+	one, err := store.VerifyRowChain(ctx, query.UID)
+	require.NoError(t, err)
+	require.NotNil(t, one.Break, "a MAC-less row in a sealed capture must break the walk")
+	require.Equal(t, forged, one.Break.UID)
+	require.Equal(t, int64(4), one.Break.ChainSeq)
+	require.Contains(t, one.Break.Reason, "outside the chain")
+
+	all, err := store.VerifyRowChains(ctx, nil)
+	require.NoError(t, err)
+	require.False(t, all.OK())
+	require.Equal(t, forged, all.Break.UID)
+	require.Equal(t, int64(0), all.Unchained, "a forged row is not a pre-migration row")
+
+	unchained, err := store.CountUnchainedCapturedRows(ctx, query.UID)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), unchained)
+}
+
+// TestRowChainUnchainedRowsBeforeTheRowChainAreNotABreak is the positive
+// control: a capture with no chained row, no stamp and no seal, whose
+// statement ran before the first sealed capture, is pre-migration.
+func TestRowChainUnchainedRowsBeforeTheRowChainAreNotABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	old := captureQuery(t, ctx, store, "rows_premigration")
+	insertUnchainedCapturedRow(t, ctx, store, old.UID, 1)
+	insertUnchainedCapturedRow(t, ctx, store, old.UID, 2)
+
+	// The row chain goes live after the old statement ran.
+	time.Sleep(10 * time.Millisecond)
+
+	sealed := captureQuery(t, ctx, store, "rows_after_premigration")
+	storeChainedRows(t, ctx, store, sealed.UID, 1, 2)
+	require.NoError(t, store.SealQueryRowChain(ctx, sealed.UID))
+	store.FlushRowSeals(ctx)
+
+	one, err := store.VerifyRowChain(ctx, old.UID)
+	require.NoError(t, err)
+	require.Nil(t, one.Break, "%v", one.Break)
+
+	unchained, err := store.CountUnchainedCapturedRows(ctx, old.UID)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), unchained)
+
+	all, err := store.VerifyRowChains(ctx, nil)
+	require.NoError(t, err)
+	require.True(t, all.OK(), "%v", all.Break)
+	require.Equal(t, int64(1), all.Captures)
+	require.Equal(t, int64(2), all.Verified)
+	require.Equal(t, int64(2), all.Unchained)
+}
+
+// TestRowChainUnchainedCaptureWithAStampIsABreak: a capture whose rows all lack
+// a MAC cannot carry a row stamp — only a chained capture is ever stamped.
+func TestRowChainUnchainedCaptureWithAStampIsABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	query := captureQuery(t, ctx, store, "rows_stamped_unchained")
+	forged := insertUnchainedCapturedRow(t, ctx, store, query.UID, 1)
+	insertUnchainedCapturedRow(t, ctx, store, query.UID, 2)
+
+	_, err := store.db.NewUpdate().
+		Model((*Query)(nil)).
+		Where("uid = ?", query.UID).
+		Set("row_chain_mac = ?", []byte{0x01, 0x02}).
+		Set("row_chain_len = ?", 2).
+		Exec(ctx)
+	require.NoError(t, err)
+
+	one, err := store.VerifyRowChain(ctx, query.UID)
+	require.NoError(t, err)
+	require.NotNil(t, one.Break)
+	require.Equal(t, forged, one.Break.UID)
+	require.Contains(t, one.Break.Reason, "outside the chain")
+
+	all, err := store.VerifyRowChains(ctx, nil)
+	require.NoError(t, err)
+	require.False(t, all.OK())
+	require.Equal(t, forged, all.Break.UID)
+	require.Equal(t, int64(0), all.Unchained)
+}
+
+// TestRowChainUnchainedCaptureAfterTheRowChainIsABreak: a capture made only of
+// forged rows, with no stamp and no seal, is not enumerated by the sweep's
+// walk. Its statement ran after the row chain went live, so the sweep still
+// reports it.
+func TestRowChainUnchainedCaptureAfterTheRowChainIsABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	sealed := captureQuery(t, ctx, store, "rows_before_forged")
+	storeChainedRows(t, ctx, store, sealed.UID, 1)
+	require.NoError(t, store.SealQueryRowChain(ctx, sealed.UID))
+	store.FlushRowSeals(ctx)
+
+	time.Sleep(10 * time.Millisecond)
+
+	query := captureQuery(t, ctx, store, "rows_forged_capture")
+	forged := insertUnchainedCapturedRow(t, ctx, store, query.UID, 1)
+
+	all, err := store.VerifyRowChains(ctx, nil)
+	require.NoError(t, err)
+	require.False(t, all.OK())
+	require.Equal(t, forged, all.Break.UID)
+	require.Equal(t, int64(1), all.Captures, "the forged capture is found outside the walk")
+	require.Equal(t, int64(0), all.Unchained)
+
+	one, err := store.VerifyRowChain(ctx, query.UID)
+	require.NoError(t, err)
+	require.NotNil(t, one.Break)
+	require.Equal(t, forged, one.Break.UID)
+}

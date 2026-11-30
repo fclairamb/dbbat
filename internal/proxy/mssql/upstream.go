@@ -62,6 +62,12 @@ type UpstreamConn struct {
 	// and database context rather than something dbbat made up.
 	LoginResponse []byte
 
+	// LoginDatabase is the database the login response's ENVCHANGE put the
+	// session in, "" when it carried none. It is what a server row with no
+	// database name lands on (the login's default database), and what
+	// sp_reset_connection moves a pooled session back to: neither is a switch.
+	LoginDatabase string
+
 	closeOnce sync.Once
 }
 
@@ -166,7 +172,7 @@ func connectUpstreamOnce(
 	// LOGIN7 themselves always travel at the default size.
 	pkt.SetPacketSize(int(login.PacketSize))
 
-	response, err := readLoginResponse(pkt)
+	response, loginDatabase, err := readLoginResponse(pkt)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +185,7 @@ func connectUpstreamOnce(
 		pkt:           pkt,
 		TLS:           attempt.Encrypted(),
 		LoginResponse: response,
+		LoginDatabase: loginDatabase,
 	}, nil
 }
 
@@ -264,28 +271,29 @@ func upstreamTLSConfig(attempt upstream.Attempt) *tls.Config {
 }
 
 // readLoginResponse reads the upstream's answer to LOGIN7 and decides whether
-// the login succeeded.
-func readLoginResponse(pkt *packetRW) ([]byte, error) {
+// the login succeeded. The second result is the database the login put the
+// session in, "" when the response did not say.
+func readLoginResponse(pkt *packetRW) ([]byte, string, error) {
 	msgType, payload, err := pkt.ReadMessage()
 	if err != nil {
-		return nil, fmt.Errorf("mssql: read upstream login response: %w", err)
+		return nil, "", fmt.Errorf("mssql: read upstream login response: %w", err)
 	}
 
 	if msgType != packetTypeReply {
-		return nil, fmt.Errorf("%w: LOGIN7 answered with %s", ErrUpstreamUnexpectedMessage, packetTypeName(msgType))
+		return nil, "", fmt.Errorf("%w: LOGIN7 answered with %s", ErrUpstreamUnexpectedMessage, packetTypeName(msgType))
 	}
 
 	outcome := scanLoginResponse(payload)
 
 	if outcome.Failure != nil {
-		return nil, fmt.Errorf("%w: %s", upstream.ErrMSSQLLoginRejected, outcome.Failure.String())
+		return nil, "", fmt.Errorf("%w: %s", upstream.ErrMSSQLLoginRejected, outcome.Failure.String())
 	}
 
 	if !outcome.Acked {
-		return nil, ErrUpstreamNoLoginAck
+		return nil, "", ErrUpstreamNoLoginAck
 	}
 
-	return payload, nil
+	return payload, outcome.Database, nil
 }
 
 // buildUpstreamPrelogin assembles the PRELOGIN message dbbat sends upstream.

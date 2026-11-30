@@ -468,12 +468,20 @@ dbbat parses both RPC forms — a procedure name, and the well-known
 procedure-id shorthand every driver actually uses — plus multi-call batches
 separated by a batch flag.
 
-**Only the procedure-id shorthand is read for a statement.** A call that names
-its procedure — including one that spells out `sp_executesql` — is treated as an
-opaque stored procedure and fails closed under a restrictive grant, because the
-name resolution and parameter conventions of an arbitrary procedure are not
-something dbbat can assume. Drivers always send these by id. The forms that
-carry SQL, and where:
+**A well-known procedure is read the same whichever way it is named.** Drivers
+send these by id, but a call that names one in full — `sp_executesql`,
+`sys.sp_executesql`, `[sys].[SP_EXECUTESQL]`, even `otherdb.sys.sp_executesql` —
+is resolved onto the same id (case folded, schema/database prefix and delimiters
+dropped, `rpc.go` `wellKnownProcIDByName`) and classified, enforced and logged
+exactly like the id form; the name is kept as sent. Before that, such a call
+went down the stored-procedure path, which forwarded its statement unread —
+`USE otherdb` included — under a full-write grant. A SQL-carrying form whose
+statement dbbat cannot read (absent, NULL, not a text type) is refused under
+**every** grant (`ErrUncheckableSQLProcedure`; `ErrOpaqueProcedureBlocked` under
+a restrictive one), because a statement it cannot read is one it cannot check
+for a database switch. Any other procedure called by name is an opaque stored
+procedure and fails closed under a restrictive grant only. The forms that carry
+SQL, and where:
 
 | Form | id | Statement parameter |
 |------|----|---------------------|
@@ -565,8 +573,7 @@ under full write). The LOGIN7 change-password field is refused at login
 
 TDS pins nothing. The LOGIN7 database field sets the session's *initial* context,
 and `buildUpstreamLogin` rewrites it with the server row's `DatabaseName` — but
-nothing stops a later batch from moving elsewhere, and the proxy does not even
-observe the move (post-login `ENVCHANGE` is never parsed). Since `queries`
+nothing stops a later batch from moving elsewhere. Since `queries`
 carries no database column of its own, a session that switched would have every
 subsequent statement recorded against the database its grant *does* cover.
 
@@ -579,6 +586,32 @@ another, the same reasoning behind Oracle's `ALTER SESSION SET CONTAINER` block.
 It is answered as the ordinary statement refusal (`ERROR` 50000, class 16, then
 `DONE_ERROR`), so the driver raises a normal SQL error and the connection stays
 usable.
+
+Two spellings used to reach the upstream unread under a full-write grant, and
+are now covered: `sp_executesql` sent as an RPC **by name** (resolved onto its
+id, see "RPC is enforced, not log-only"), and `EXEC [sp_executesql] N'…'` — the
+procedure named behind a delimiter, which the dynamic-SQL scan cannot unwrap and
+reports as opaque. That second form is refused under every grant
+(`ErrUncheckableSQLProcedure`, flagged by `DynamicSQL.DelimitedSQLProcedure`);
+write the name plainly and the statement is read and checked like any other.
+`EXEC sp_executesql @sql` and `EXEC(@sql)` keep their run-time-SQL status (see
+below): refusing them under full write would break the DBA scripts written that
+way, and the backstop below covers what they could do.
+
+**The backstop: the upstream's own `ENVCHANGE`.** Whatever spelling moved the
+session, SQL Server reports the move in a database `ENVCHANGE` token. The result
+accountant reads every one in a response (`checkEnvChange`), and one naming
+anything but the session's database — the dbbat entry's name, the real database
+name, or the database the login landed on (what `sp_reset_connection` moves a
+pooled session back to) — ends the session with termination reason
+`database_switched`, before the packet carrying it is forwarded. The in-flight
+statement is completed with `database_switched: switched to <db>, session
+terminated by dbbat`, the audit trail gets its `connection.terminated` entry and
+Slack is told (`DBB_SLACK_NOTIFY_TERMINATIONS`). It is the only check that does
+not depend on spelling. Its one blind spot is a response the accountant lost
+track of (a single row over 8 MiB, an unknown token): the walk stops for the rest
+of that message, so an `ENVCHANGE` after that point in the same message is not
+seen.
 
 `USE <this session's database>` is allowed, under the dbbat entry's name or the
 real one, folding case — SQL Server's own database names are case-insensitive
@@ -618,6 +651,7 @@ laxer rule set for dynamic SQL would turn every control into a suggestion:
 | `sp_executesql` and the family sent as an **RPC** | already enforced, unchanged — see "RPC is enforced, not log-only" |
 | dynamic SQL nested inside dynamic SQL | **refused** (`shared.ErrDynamicSQLNotCheckable`) rather than unwrapped further |
 | a statement argument that cannot be located at all | **refused**, same error |
+| `EXEC [sp_executesql] N'…'`, `EXEC "sys"."sp_executesql" …` — a SQL-carrying procedure named behind a delimiter | **refused under every grant** (`ErrUncheckableSQLProcedure`; `ErrDynamicSQLOpaque` under `read_only`/`block_ddl`) — see "`USE <db>`" above |
 | `EXEC(@sql)`, `EXEC sp_executesql @sql`, `@stmt = @sql`, `EXEC('USE ' + @db)`, `EXEC sp_prepare @h OUT, NULL, @sql, 1` | **refused under `read_only`/`block_ddl` only** (`shared.ErrDynamicSQLOpaque`) — see below |
 | `EXEC dbo.some_proc`, `EXEC dbo.p @a = 1` | an ordinary procedure call, not dynamic SQL: opaque, and failed closed under a restrictive grant (`ErrOpaqueProcedureBlocked`) on both the RPC and the SQLBatch path, including `EXEC sp_cursor …` written as batch text and a call inside an `sp_executesql` payload. `EXEC sp_executesql …` and the other SQL-carrying procedures are checked on their statement instead |
 | `EXEC(…) AT <linked_server>` | **out of scope and unenforced** — see below |
@@ -827,8 +861,8 @@ proxies do.
 Plainly, so nobody assumes more coverage than there is:
 
 - **A stored procedure's body.** dbbat sees `EXEC dbo.Something`, not what it
-  does — hence failing closed under a restrictive grant. The same applies to a
-  system procedure invoked by name rather than by its well-known id.
+  does — hence failing closed under a restrictive grant. A well-known system
+  procedure invoked by name is not in this case: it is resolved onto its id.
 - **Rows inside a `BulkLoadBCP` stream.** The `INSERT BULK` statement that
   announces it is logged and checked; the rows themselves are relayed (or
   refused wholesale), not parsed.

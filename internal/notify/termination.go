@@ -229,6 +229,9 @@ func terminationReasonText(ev store.TerminationEvent) string {
 	case store.TerminationQuotaExceeded:
 		return "the grant's transfer quota was exceeded"
 
+	case store.TerminationDatabaseSwitched:
+		return "the session switched to a database its grant does not cover"
+
 	default:
 		return EscapeSlackText(ev.Reason)
 	}

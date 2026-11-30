@@ -506,6 +506,25 @@ func (s *session) serve(ctx context.Context) error {
 	return s.relay(ctx)
 }
 
+// onDatabaseSwitched ends the session when the upstream reports it moved to a
+// database its grant does not cover.
+//
+// Called from the response pump before the packet carrying the ENVCHANGE is
+// forwarded, so the client never sees the switch confirmed, and no statement
+// after it can be logged, quota-charged or approved against the granted
+// database. The statement refusals should make this unreachable; it exists for
+// the spelling they do not know.
+func (s *session) onDatabaseSwitched(ctx context.Context, database string) {
+	s.logger.WarnContext(ctx, "terminating MSSQL session: upstream switched to another database",
+		slog.String("switched_to", database))
+
+	t := shared.TerminationFor(shared.ErrDatabaseSwitched, s.guard, s.heldQuery())
+	t.Detail = "switched to " + database
+
+	s.recordTermination(t)
+	closeSessionConns(s.upstream, s.conn)
+}
+
 // onLimitViolation force-closes both legs when the watchdog trips.
 func (s *session) onLimitViolation(ctx context.Context, up *UpstreamConn, clientConn net.Conn, err error) {
 	s.logger.WarnContext(ctx, "terminating MSSQL session: limit crossed mid-stream",
@@ -555,7 +574,11 @@ func (s *session) cancelUpstreamStatement(ctx context.Context) {
 
 // noteTermination records why dbbat is ending this session. First writer wins.
 func (s *session) noteTermination(err error) {
-	t := shared.TerminationFor(err, s.guard, s.heldQuery())
+	s.recordTermination(shared.TerminationFor(err, s.guard, s.heldQuery()))
+}
+
+// recordTermination keeps t as the termination reason. First writer wins.
+func (s *session) recordTermination(t store.Termination) {
 	if !t.Set() {
 		return
 	}

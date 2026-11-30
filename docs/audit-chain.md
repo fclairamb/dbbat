@@ -785,6 +785,16 @@ is the other residual here. What remains open: a forged row *backdated* before
 `chain_seq 1` still reads as pre-anchor, so the count is worth recording next to
 the head — it should never grow.
 
+Captured rows get the same treatment. A `query_rows` row with a `NULL` `mac` is
+a **break** ("captured row outside the chain") when its capture cannot be
+pre-migration: its query carries a row stamp or is named by a
+`query.rows_sealed` entry, the capture also has chained rows (a capture is
+written whole by one dbbat version), or the query was executed at or after the
+first chained `query.rows_sealed` entry, whose `created_at` is sealed. Only the
+`NULL`-MAC rows that meet none of these are counted as pre-migration rows. A
+store that ran keyed and then for a while without its key reports its keyless
+captures as breaks too: nothing sealed tells them apart from a forgery.
+
 A `--queries` run reports the same way, plus a count that is *not* a failure:
 
 ```json

@@ -28,6 +28,7 @@ var terminationNotifyReasons = map[string]bool{
 	TerminationStatementTimeout: true,
 	TerminationAdminTerminated:  true,
 	TerminationQuotaExceeded:    true,
+	TerminationDatabaseSwitched: true,
 }
 
 // notifiableTermination reports whether a termination reason is worth posting
