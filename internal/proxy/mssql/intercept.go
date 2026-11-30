@@ -174,6 +174,23 @@ func (s *session) describeRPCRequest(req rpcRequest, st *statement) string {
 		// Cursor bookkeeping: no statement, nothing a control is about.
 		return req.logText()
 
+	case req.carriesStatement():
+		// A SQL-carrying system procedure whose statement dbbat could not read:
+		// absent, NULL, or sent as a type it does not decode as text. A
+		// restrictive grant fails closed on it like on any opaque procedure;
+		// a full-write grant does too, because a statement dbbat cannot read is
+		// one it cannot check for a database switch, and that check is
+		// grant-independent.
+		if st.refusal == nil {
+			if grantRestricts(s.grant) {
+				st.refusal = ErrOpaqueProcedureBlocked
+			} else {
+				st.refusal = ErrUncheckableSQLProcedure
+			}
+		}
+
+		return req.logText()
+
 	default:
 		// A stored procedure by name (or a well-known form with no statement
 		// and no handle). dbbat cannot see the body, so under a grant that
@@ -394,7 +411,19 @@ func (s *session) validateStatement(sql string) error {
 		return ErrOpaqueProcedureBlocked
 	}
 
-	return shared.ValidateDynamicSQL(inner, readable, s.grant, s.checkStatement)
+	if err := shared.ValidateDynamicSQL(inner, readable, s.grant, s.checkStatement); err != nil {
+		return err
+	}
+
+	// `EXEC [sp_executesql] N'USE otherdb'`: a statement runs there and dbbat
+	// did not read it, so it cannot tell whether it switches database. The
+	// switch refusal is grant-independent, so this one is too — under
+	// read_only/block_ddl ValidateDynamicSQL has already refused it as opaque.
+	if readable && inner.DelimitedSQLProcedure {
+		return ErrUncheckableSQLProcedure
+	}
+
+	return nil
 }
 
 // callsProcedure reports whether the batch, or any dynamic payload it carries,
@@ -488,6 +517,18 @@ func (s *session) namesSessionDatabase(name string) bool {
 
 	return strings.EqualFold(name, s.database.Name) ||
 		strings.EqualFold(name, s.database.DatabaseName)
+}
+
+// isOwnDatabase reports whether an upstream-reported current database is this
+// session's: one of the names namesSessionDatabase accepts, or the database the
+// login landed on.
+func (s *session) isOwnDatabase(name string) bool {
+	if s.namesSessionDatabase(name) {
+		return true
+	}
+
+	return s.upstream != nil && s.upstream.LoginDatabase != "" &&
+		strings.EqualFold(name, s.upstream.LoginDatabase)
 }
 
 // grantRestricts reports whether the grant limits what a statement may do. It
