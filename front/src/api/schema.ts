@@ -3945,7 +3945,7 @@ export interface components {
              */
             bytes_transferred: number;
             /**
-             * @description Why *dbbat* ended this session, when dbbat is what ended it. Absent — the ordinary case — means the client or the network did. `admin_terminated` is `POST /connections/{uid}/terminate`; `instance_lost` means nobody ended it — the process serving it died and the crash reconcile closed the row on its behalf.
+             * @description Why *dbbat* ended this session, when dbbat is what ended it. Absent — the ordinary case — means the client or the network did. `admin_terminated` is `POST /connections/{uid}/terminate`; `instance_lost` means nobody ended it — the process serving it died and the crash reconcile closed the row on its behalf; `database_switched` means SQL Server reported the session moved to a database its grant does not cover.
              * @enum {string|null}
              */
             termination_reason?: "statement_timeout" | "grant_expired" | "quota_exceeded" | "grant_revoked" | "admin_terminated" | "instance_lost" | "database_switched" | null;
