@@ -267,3 +267,65 @@ func TestEncryptionNames(t *testing.T) {
 	assert.Equal(t, "TERMINATOR", preloginOptionName(preloginTerminator))
 	assert.Equal(t, "0x33", preloginOptionName(0x33))
 }
+
+// floodPrelogin builds an option table of n entries that all point at the
+// same blob of blobLen bytes, then pads the payload so that blob fits.
+func floodPrelogin(n, blobLen int) []byte {
+	payload := make([]byte, 0, n*optionEntrySize+1+blobLen)
+
+	for range n {
+		var entry [optionEntrySize]byte
+
+		entry[0] = preloginVersion
+		binary.BigEndian.PutUint16(entry[1:3], 0)
+		binary.BigEndian.PutUint16(entry[3:5], uint16(blobLen))
+
+		payload = append(payload, entry[:]...)
+	}
+
+	payload = append(payload, preloginTerminator)
+
+	for len(payload) < blobLen {
+		payload = append(payload, 0x00)
+	}
+
+	return payload
+}
+
+// TestParsePreloginRefusesAnOptionFlood is the pre-authentication bound: an
+// option table whose entries all point at one blob must not make the parse
+// allocate a copy per entry.
+func TestParsePreloginRefusesAnOptionFlood(t *testing.T) {
+	t.Parallel()
+
+	_, err := parsePrelogin(floodPrelogin(maxPreloginOptions+1, 1))
+	require.ErrorIs(t, err, ErrPreloginTooLarge, "more options than any TDS revision defines")
+}
+
+// TestParsePreloginRefusesOverlappingBlobs covers the same amplification with
+// few entries: blobs that overlap add up to more than the payload holds.
+func TestParsePreloginRefusesOverlappingBlobs(t *testing.T) {
+	t.Parallel()
+
+	_, err := parsePrelogin(floodPrelogin(4, 0xFFFF))
+	require.ErrorIs(t, err, ErrPreloginTooLarge, "four 64 KiB blobs cannot fit in one 64 KiB payload")
+}
+
+// TestParsePreloginAcceptsEveryDefinedToken is the positive control: a message
+// carrying all eight MS-TDS tokens once, with disjoint blobs, still parses.
+func TestParsePreloginAcceptsEveryDefinedToken(t *testing.T) {
+	t.Parallel()
+
+	msg, err := parsePrelogin(synthPrelogin([]preloginOption{
+		{Token: preloginVersion, Data: []byte{0x08, 0x00, 0x01, 0x55, 0x00, 0x00}},
+		{Token: preloginEncryption, Data: []byte{encryptOn}},
+		{Token: preloginInstOpt, Data: append([]byte("MSSQLServer"), 0x00)},
+		{Token: preloginThreadID, Data: []byte{0x00, 0x00, 0x00, 0x00}},
+		{Token: preloginMARS, Data: []byte{0x00}},
+		{Token: preloginTraceID, Data: make([]byte, 36)},
+		{Token: preloginFedAuthRequired, Data: []byte{0x01}},
+		{Token: preloginNonceOpt, Data: make([]byte, 32)},
+	}))
+	require.NoError(t, err)
+	assert.Len(t, msg.Options, 8)
+}
