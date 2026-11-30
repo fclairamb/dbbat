@@ -31,7 +31,7 @@ var embeddedWriteKeywords = []string{"INSERT", "UPDATE", "DELETE", "MERGE"}
 // `WITH FUNCTION` carrying an autonomous transaction), or the statement the CTE
 // list introduces is one (`WITH c AS (…) DELETE FROM t`, valid on PostgreSQL,
 // SQL Server and MySQL 8).
-func isWritingCTE(sql string, syntax sqlCommentSyntax) bool {
+func isWritingCTE(sql string, syntax SQLSyntax) bool {
 	if !startsWithKeyword(sql, "WITH", syntax) {
 		return false
 	}
@@ -56,7 +56,7 @@ func isWritingCTE(sql string, syntax sqlCommentSyntax) bool {
 // session-level read-only switch dbbat could pin instead. A read-only database
 // account is the guarantee there.
 func validateOracleReadOnlyPLSQL(matchable string) error {
-	if startsWithKeyword(matchable, "CALL", syntaxStandard) {
+	if startsWithKeyword(matchable, "CALL", SyntaxOracle) {
 		return ErrReadOnlyProcedureCall
 	}
 
@@ -64,7 +64,7 @@ func validateOracleReadOnlyPLSQL(matchable string) error {
 		return nil
 	}
 
-	if containsBareKeyword(matchable, syntaxStandard, embeddedWriteKeywords) {
+	if containsBareKeyword(matchable, SyntaxOracle, embeddedWriteKeywords) {
 		return ErrReadOnlyViolation
 	}
 
@@ -85,12 +85,12 @@ func isPLSQLBlock(matchable string) bool {
 		s = strings.TrimLeft(s[end+2:], " \t\r\n\f")
 	}
 
-	return startsWithKeyword(s, "BEGIN", syntaxStandard) || startsWithKeyword(s, "DECLARE", syntaxStandard)
+	return startsWithKeyword(s, "BEGIN", SyntaxOracle) || startsWithKeyword(s, "DECLARE", SyntaxOracle)
 }
 
 // startsWithKeyword reports whether sql opens with kw as a whole word, after
 // leading whitespace and case-insensitively. `WITHOUT` is not `WITH`.
-func startsWithKeyword(sql, kw string, syntax sqlCommentSyntax) bool {
+func startsWithKeyword(sql, kw string, syntax SQLSyntax) bool {
 	p := &useScanner{s: sql, syntax: syntax}
 	p.spaces()
 
@@ -102,7 +102,7 @@ func startsWithKeyword(sql, kw string, syntax sqlCommentSyntax) bool {
 // is a column, not the keyword, and does not count.
 //
 // It fails closed: a quoted run left open reports true.
-func containsBareKeyword(sql string, syntax sqlCommentSyntax, keywords []string) bool {
+func containsBareKeyword(sql string, syntax SQLSyntax, keywords []string) bool {
 	p := &useScanner{s: sql, syntax: syntax}
 
 	for !p.eof() {
@@ -155,14 +155,14 @@ func containsBareKeyword(sql string, syntax sqlCommentSyntax, keywords []string)
 // the word it did not account for: every `set_config` in the text, literal or
 // not, has to be one the scan read and cleared.
 func PostgresSetConfigReaches(sql string, names ...string) bool {
-	matchable := matchableSQL(sql, syntaxStandard)
+	matchable := matchableSQL(sql, SyntaxPostgres)
 
 	total := strings.Count(strings.ToLower(matchable), "set_config")
 	if total == 0 {
 		return false
 	}
 
-	p := &useScanner{s: matchable, syntax: syntaxStandard}
+	p := &useScanner{s: matchable, syntax: SyntaxPostgres}
 	cleared := 0
 
 	for !p.eof() {
@@ -244,8 +244,11 @@ func (p *useScanner) setConfigName() (string, bool) {
 		return "", false
 	}
 
+	// A single plain segment only: a backslash makes where it ends depend on
+	// standard_conforming_strings, and a continuation (`'a'<newline>'b'`) is
+	// caught by the comma check below. Both fail closed.
 	end, ok := scanQuotedRun(p.s, p.i, p.syntax)
-	if !ok {
+	if !ok || strings.Contains(p.s[p.i:end], `\`) {
 		return "", false
 	}
 

@@ -129,13 +129,17 @@ func (s *Session) validateStatement(sqlText string) error {
 		return ErrPasswordChangeNotAllowed
 	}
 
+	if err := s.checkReadable(sqlText); err != nil {
+		return err
+	}
+
 	// Control: read_only bypass prevention
 	if s.grant.IsReadOnly() && isReadOnlyBypassAttempt(sqlText) {
 		return ErrReadOnlyBypassAttempt
 	}
 
 	// Control: read_only, code dbbat cannot see
-	if s.grant.IsReadOnly() && shared.MatchesNormalizedSQL(sqlText, readOnlyProcedurePattern) {
+	if s.grant.IsReadOnly() && shared.MatchesNormalizedSQL(sqlText, shared.SyntaxPostgres, readOnlyProcedurePattern) {
 		return shared.ErrReadOnlyProcedureCall
 	}
 
@@ -161,7 +165,7 @@ func (s *Session) validateStatement(sqlText string) error {
 	// no DDL keyword up front, yet its body can run any DDL (directly or via
 	// EXECUTE). Same fail-closed rule as the other dialects
 	// (shared.RefusesOpaqueDynamicSQL).
-	if s.grant.ShouldBlockDDL() && shared.MatchesNormalizedSQL(sqlText, readOnlyProcedurePattern) {
+	if s.grant.ShouldBlockDDL() && shared.MatchesNormalizedSQL(sqlText, shared.SyntaxPostgres, readOnlyProcedurePattern) {
 		return ErrDDLProcedureCall
 	}
 
@@ -178,6 +182,23 @@ func (s *Session) validateStatement(sqlText string) error {
 	}
 
 	return nil
+}
+
+// checkReadable fails closed on text the PostgreSQL lexer cannot read with one
+// meaning: an unterminated dollar quote or nested comment, or a plain literal
+// whose end depends on standard_conforming_strings. Every check validateStatement
+// runs matches text, and the raw text is what a comment-based evasion relies on.
+//
+// Only when something on this session matches statement text — a statement
+// control, a pinned statement_timeout, an approval pattern. A session with
+// nothing to match forwards the statement (it is logged as sent).
+func (s *Session) checkReadable(sqlText string) error {
+	if !s.grant.IsReadOnly() && !s.grant.ShouldBlockDDL() && !s.grant.ShouldBlockCopy() &&
+		s.statementLimit <= 0 && !s.approvalGate.Active() {
+		return nil
+	}
+
+	return shared.CheckSQLReadable(sqlText, shared.SyntaxPostgres)
 }
 
 // anyStatement reports whether pred holds for the text or for any statement of
@@ -555,12 +576,12 @@ func (s *Session) handleClose(msg *pgproto3.Close) {
 
 // isWriteQuery checks if a query is a write operation.
 func isWriteQuery(sql string) bool {
-	return shared.IsWriteQuery(sql)
+	return shared.IsWriteQuery(sql, shared.SyntaxPostgres)
 }
 
 // isDDLQuery checks if a query is a DDL operation.
 func isDDLQuery(sql string) bool {
-	return shared.IsDDLQuery(sql)
+	return shared.IsDDLQuery(sql, shared.SyntaxPostgres)
 }
 
 // isCopyQuery checks if a query is a COPY operation.
@@ -569,7 +590,7 @@ func isDDLQuery(sql string) bool {
 // ignores `/* … */` wherever whitespace is allowed, so `/*x*/COPY t TO STDOUT`
 // is a COPY to the server and has to be one here too.
 func isCopyQuery(sql string) bool {
-	return shared.MatchesNormalizedSQL(strings.TrimSpace(sql), copyQueryPattern)
+	return shared.MatchesNormalizedSQL(strings.TrimSpace(sql), shared.SyntaxPostgres, copyQueryPattern)
 }
 
 // copyQueryPattern matches COPY as a whole leading keyword: PostgreSQL accepts
@@ -584,12 +605,12 @@ var copyQueryPattern = regexp.MustCompile(`(?i)^\s*COPY\b`)
 // the statement unchanged — the same hole shared.ValidateQuery closes, in a
 // check that sits one line away from it.
 func isReadOnlyBypassAttempt(sql string) bool {
-	if shared.MatchesAnyNormalizedSQL(sql, readOnlyBypassPatterns) {
+	if shared.MatchesAnyNormalizedSQL(sql, shared.SyntaxPostgres, readOnlyBypassPatterns) {
 		return true
 	}
 
-	if shared.CountNormalizedSQLMatches(sql, readOnlySettingPattern) >
-		shared.CountNormalizedSQLMatches(sql, readOnlySettingKeptPattern) {
+	if shared.CountNormalizedSQLMatches(sql, shared.SyntaxPostgres, readOnlySettingPattern) >
+		shared.CountNormalizedSQLMatches(sql, shared.SyntaxPostgres, readOnlySettingKeptPattern) {
 		return true
 	}
 
@@ -602,13 +623,13 @@ func isReadOnlyBypassAttempt(sql string) bool {
 // Comment-normalized like every other check here: `SET/**/statement_timeout=0`
 // reaches the server as a plain SET, so it has to reach this matcher as one.
 func isStatementTimeoutBypassAttempt(sql string) bool {
-	return shared.MatchesAnyNormalizedSQL(sql, statementTimeoutBypassPatterns) ||
+	return shared.MatchesAnyNormalizedSQL(sql, shared.SyntaxPostgres, statementTimeoutBypassPatterns) ||
 		shared.PostgresSetConfigReaches(sql, "statement_timeout")
 }
 
 // isPasswordChangeQuery checks if a query attempts to modify user/role passwords.
 func isPasswordChangeQuery(sql string) bool {
-	return shared.IsPasswordChangeQuery(sql)
+	return shared.IsPasswordChangeQuery(sql, shared.SyntaxPostgres)
 }
 
 // parseRowsAffected extracts the row count from a CommandComplete message tag.

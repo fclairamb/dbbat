@@ -1179,7 +1179,7 @@ func TestSQLBatchRefusesAPrefixEvasion(t *testing.T) {
 
 	// And, had it been skipped rather than refused, the prefix really would
 	// have defeated the control — which is why this is fail-closed.
-	assert.False(t, shared.IsWriteQuery(ucs2ToString(payload)),
+	assert.False(t, shared.IsWriteQuery(ucs2ToString(payload), shared.SyntaxMSSQL),
 		"the garbage prefix is exactly what stops read_only from matching")
 }
 
@@ -1554,7 +1554,7 @@ func approvalSession(t *testing.T) *session {
 	}
 
 	sess := sessionWithGrant(t, grant)
-	sess.approvalGate = shared.NewApprovalGate(shared.ApprovalDeps{Enabled: true}, shared.ApprovalDialectStandard, grant, uuid.New(), nil, "prod")
+	sess.approvalGate = shared.NewApprovalGate(shared.ApprovalDeps{Enabled: true}, shared.ApprovalDialectMSSQL, grant, uuid.New(), nil, "prod")
 
 	return sess
 }

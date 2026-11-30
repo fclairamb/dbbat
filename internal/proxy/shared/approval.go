@@ -257,10 +257,16 @@ func (g *ApprovalGate) Match(sql string) (string, bool) {
 type ApprovalDialect int
 
 const (
-	// ApprovalDialectStandard is Oracle, PostgreSQL and SQL Server: `/* … */`
-	// and `-- …` comments. It is the zero value, and what the
-	// validate-patterns API previews with.
-	ApprovalDialectStandard ApprovalDialect = iota
+	// ApprovalDialectOracle is Oracle: non-nesting `/* … */` and `-- …`
+	// comments. It is the zero value, and what the validate-patterns API
+	// previews with.
+	ApprovalDialectOracle ApprovalDialect = iota
+	// ApprovalDialectPostgres is PostgreSQL: nesting block comments, dollar
+	// quotes, E'' strings (see SyntaxPostgres).
+	ApprovalDialectPostgres
+	// ApprovalDialectMSSQL is SQL Server: nesting block comments and bracketed
+	// identifiers (see SyntaxMSSQL).
+	ApprovalDialectMSSQL
 	// ApprovalDialectMySQL adds `# …` line comments, and keeps the body of a
 	// `/*! … */` executable comment as text (MySQL runs it).
 	ApprovalDialectMySQL
@@ -277,17 +283,21 @@ const (
 // Like matchableSQL, it is a scratch copy: it never leaves this package's
 // matchers, and nothing relays or persists it.
 func approvalMatchableSQL(sql string, dialect ApprovalDialect) (string, bool) {
-	var syntax sqlCommentSyntax
+	var syntax SQLSyntax
 
 	switch dialect {
 	case ApprovalDialectMongoDB:
 		return "", false
 	case ApprovalDialectMySQL:
-		syntax = syntaxMySQL
-	case ApprovalDialectStandard:
-		syntax = syntaxStandard
+		syntax = SyntaxMySQL
+	case ApprovalDialectPostgres:
+		syntax = SyntaxPostgres
+	case ApprovalDialectMSSQL:
+		syntax = SyntaxMSSQL
+	case ApprovalDialectOracle:
+		syntax = SyntaxOracle
 	default:
-		syntax = syntaxStandard
+		syntax = SyntaxOracle
 	}
 
 	collapsed := strings.Join(strings.Fields(matchableSQL(sql, syntax)), " ")
@@ -413,10 +423,9 @@ func (c *CompiledApprovalPatterns) CompileErrors() []PatternCompileError {
 	return errs
 }
 
-// Match is MatchDialect with the standard (Oracle, PostgreSQL, SQL Server)
-// comment syntax — what the validate-patterns API previews.
+// Match is MatchDialect with the Oracle comment syntax — what the validate-patterns API previews.
 func (c *CompiledApprovalPatterns) Match(sql string) (string, bool) {
-	return c.MatchDialect(sql, ApprovalDialectStandard)
+	return c.MatchDialect(sql, ApprovalDialectOracle)
 }
 
 // MatchDialect reports the first successfully-compiled pattern that matches

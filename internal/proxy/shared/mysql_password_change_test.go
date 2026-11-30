@@ -59,6 +59,6 @@ func TestValidateMySQLQuery_BlocksIdentifiedPasswordChange(t *testing.T) {
 
 	// The IDENTIFIED arm is MySQL-only: the standard path PostgreSQL uses is
 	// unchanged.
-	require.NoError(t, ValidateQuery("SELECT identified FROM audit", full))
-	require.ErrorIs(t, ValidateQuery("ALTER ROLE app ENCRYPTED PASSWORD 'x'", full), ErrPasswordChangeBlocked)
+	require.NoError(t, ValidateQuery("SELECT identified FROM audit", SyntaxOracle, full))
+	require.ErrorIs(t, ValidateQuery("ALTER ROLE app ENCRYPTED PASSWORD 'x'", SyntaxOracle, full), ErrPasswordChangeBlocked)
 }

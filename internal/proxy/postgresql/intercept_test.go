@@ -2210,7 +2210,7 @@ func TestReadOnlyProcedurePattern(t *testing.T) {
 		"/* x */ DO $$ BEGIN NULL; END $$",
 	}
 	for _, sql := range refused {
-		if !shared.MatchesNormalizedSQL(sql, readOnlyProcedurePattern) {
+		if !shared.MatchesNormalizedSQL(sql, shared.SyntaxPostgres, readOnlyProcedurePattern) {
 			t.Errorf("readOnlyProcedurePattern should match %q", sql)
 		}
 	}
@@ -2221,7 +2221,7 @@ func TestReadOnlyProcedurePattern(t *testing.T) {
 		"SELECT * FROM t WHERE caller = 1",
 	}
 	for _, sql := range allowed {
-		if shared.MatchesNormalizedSQL(sql, readOnlyProcedurePattern) {
+		if shared.MatchesNormalizedSQL(sql, shared.SyntaxPostgres, readOnlyProcedurePattern) {
 			t.Errorf("readOnlyProcedurePattern should not match %q", sql)
 		}
 	}

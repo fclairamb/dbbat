@@ -21,7 +21,7 @@ func TestValidateQuery_ReadOnly_BlocksWrites(t *testing.T) {
 		"ALTER TABLE t ADD (col VARCHAR2(100))", "GRANT SELECT ON t TO u", "REVOKE SELECT ON t FROM u",
 	}
 	for _, sql := range blocked {
-		require.ErrorIs(t, ValidateQuery(sql, grant), ErrReadOnlyViolation, "should block: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, grant), ErrReadOnlyViolation, "should block: %s", sql)
 	}
 }
 
@@ -35,7 +35,7 @@ func TestValidateQuery_ReadOnly_AllowsReads(t *testing.T) {
 		"EXPLAIN PLAN FOR SELECT * FROM t", "  select * from t  ",
 	}
 	for _, sql := range allowed {
-		require.NoError(t, ValidateQuery(sql, grant), "should allow: %s", sql)
+		require.NoError(t, ValidateQuery(sql, SyntaxOracle, grant), "should allow: %s", sql)
 	}
 }
 
@@ -51,10 +51,10 @@ func TestValidateQuery_BlockDDL(t *testing.T) {
 	allowed := []string{"INSERT INTO t VALUES (1)", "SELECT * FROM t", "UPDATE t SET x = 1"}
 
 	for _, sql := range blocked {
-		require.ErrorIs(t, ValidateQuery(sql, grant), ErrDDLBlocked, "should block: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, grant), ErrDDLBlocked, "should block: %s", sql)
 	}
 	for _, sql := range allowed {
-		require.NoError(t, ValidateQuery(sql, grant), "should allow: %s", sql)
+		require.NoError(t, ValidateQuery(sql, SyntaxOracle, grant), "should allow: %s", sql)
 	}
 }
 
@@ -62,8 +62,8 @@ func TestValidateQuery_CaseInsensitive(t *testing.T) {
 	t.Parallel()
 
 	grant := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
-	require.Error(t, ValidateQuery("insert INTO t VALUES (1)", grant))
-	require.Error(t, ValidateQuery("  INSERT INTO t VALUES (1)  ", grant))
+	require.Error(t, ValidateQuery("insert INTO t VALUES (1)", SyntaxOracle, grant))
+	require.Error(t, ValidateQuery("  INSERT INTO t VALUES (1)  ", SyntaxOracle, grant))
 }
 
 // TestValidateQuery_CommentBypass used to pin the *bug*: a leading comment made
@@ -74,7 +74,7 @@ func TestValidateQuery_CommentBypass(t *testing.T) {
 
 	grant := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
 	assert.ErrorIs(t,
-		ValidateQuery("/* harmless */ INSERT INTO t VALUES (1)", grant),
+		ValidateQuery("/* harmless */ INSERT INTO t VALUES (1)", SyntaxOracle, grant),
 		ErrReadOnlyViolation)
 }
 
@@ -82,9 +82,9 @@ func TestValidateQuery_PasswordChange(t *testing.T) {
 	t.Parallel()
 
 	grant := &store.Grant{Definition: &store.GrantDefinition{}} // No restrictions
-	require.ErrorIs(t, ValidateQuery("ALTER USER bob PASSWORD 'secret'", grant), ErrPasswordChangeBlocked)
-	require.ErrorIs(t, ValidateQuery("ALTER ROLE admin PASSWORD 'secret'", grant), ErrPasswordChangeBlocked)
-	assert.NoError(t, ValidateQuery("ALTER TABLE t ADD (col NUMBER)", grant))
+	require.ErrorIs(t, ValidateQuery("ALTER USER bob PASSWORD 'secret'", SyntaxOracle, grant), ErrPasswordChangeBlocked)
+	require.ErrorIs(t, ValidateQuery("ALTER ROLE admin PASSWORD 'secret'", SyntaxOracle, grant), ErrPasswordChangeBlocked)
+	assert.NoError(t, ValidateQuery("ALTER TABLE t ADD (col NUMBER)", SyntaxOracle, grant))
 }
 
 func TestValidateOracleQuery_BlocksDangerousPatterns(t *testing.T) {
@@ -612,8 +612,8 @@ func TestIsAllowedAlterSession_Allows(t *testing.T) {
 
 	for _, sql := range allowed {
 		assert.True(t, IsAllowedAlterSession(sql), "should be allowlisted: %s", sql)
-		assert.False(t, IsWriteQuery(sql), "should not be a write: %s", sql)
-		assert.False(t, IsDDLQuery(sql), "should not be DDL: %s", sql)
+		assert.False(t, IsWriteQuery(sql, SyntaxPostgres), "should not be a write: %s", sql)
+		assert.False(t, IsDDLQuery(sql, SyntaxPostgres), "should not be DDL: %s", sql)
 	}
 }
 
@@ -658,8 +658,8 @@ func TestValidateQuery_AlterSessionCarveOut(t *testing.T) {
 
 	// The carve-out applies to both controls, on the shared and the Oracle path.
 	for _, sql := range alterSessionCorpusStatements {
-		require.NoError(t, ValidateQuery(sql, readOnly), "read_only should allow: %s", sql)
-		require.NoError(t, ValidateQuery(sql, blockDDL), "block_ddl should allow: %s", sql)
+		require.NoError(t, ValidateQuery(sql, SyntaxOracle, readOnly), "read_only should allow: %s", sql)
+		require.NoError(t, ValidateQuery(sql, SyntaxOracle, blockDDL), "block_ddl should allow: %s", sql)
 		require.NoError(t, ValidateOracleQuery(sql, readOnly), "Oracle read_only should allow: %s", sql)
 		require.NoError(t, ValidateOracleQuery(sql, blockDDL), "Oracle block_ddl should allow: %s", sql)
 	}
@@ -672,8 +672,8 @@ func TestValidateQuery_AlterSessionCarveOut(t *testing.T) {
 		"ALTER SESSION ENABLE PARALLEL DML",
 	}
 	for _, sql := range stillRefused {
-		require.ErrorIs(t, ValidateQuery(sql, readOnly), ErrReadOnlyViolation, "read_only should refuse: %s", sql)
-		require.ErrorIs(t, ValidateQuery(sql, blockDDL), ErrDDLBlocked, "block_ddl should refuse: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, readOnly), ErrReadOnlyViolation, "read_only should refuse: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, blockDDL), ErrDDLBlocked, "block_ddl should refuse: %s", sql)
 	}
 
 	// ALTER SYSTEM stays blocked outright, grant controls or not.
@@ -714,8 +714,8 @@ func TestValidateOracleQuery_BlocksAlterSessionContainer(t *testing.T) {
 		// Mechanism 1 — the allowlist never admits it, so the statement keeps the
 		// write/DDL classification its leading ALTER gives it.
 		assert.False(t, IsAllowedAlterSession(sql), "must not be allowlisted: %s", sql)
-		assert.True(t, IsWriteQuery(sql), "still a write: %s", sql)
-		assert.True(t, IsDDLQuery(sql), "still DDL: %s", sql)
+		assert.True(t, IsWriteQuery(sql, SyntaxPostgres), "still a write: %s", sql)
+		assert.True(t, IsDDLQuery(sql, SyntaxPostgres), "still DDL: %s", sql)
 
 		// Mechanism 2 — blocked outright, which is what closes the full-write hole
 		// (a grant with neither control used to allow the switch).
@@ -779,7 +779,7 @@ func TestValidateQuery_CommentsDoNotEvadeClassification(t *testing.T) {
 		"/*a*//*b*/ MERGE INTO t USING s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET t.x = s.x",
 	}
 	for _, sql := range writes {
-		require.ErrorIs(t, ValidateQuery(sql, readOnly), ErrReadOnlyViolation, "write: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, readOnly), ErrReadOnlyViolation, "write: %s", sql)
 	}
 
 	ddl := []string{
@@ -787,15 +787,15 @@ func TestValidateQuery_CommentsDoNotEvadeClassification(t *testing.T) {
 		"-- comment\n\tCREATE TABLE t (id NUMBER)",
 	}
 	for _, sql := range ddl {
-		require.ErrorIs(t, ValidateQuery(sql, blockDDL), ErrDDLBlocked, "ddl: %s", sql)
+		require.ErrorIs(t, ValidateQuery(sql, SyntaxOracle, blockDDL), ErrDDLBlocked, "ddl: %s", sql)
 	}
 
 	// Password changes are prefix-shaped too.
 	require.ErrorIs(t,
-		ValidateQuery("/*x*/ALTER USER bob PASSWORD 'secret'", noControls),
+		ValidateQuery("/*x*/ALTER USER bob PASSWORD 'secret'", SyntaxOracle, noControls),
 		ErrPasswordChangeBlocked)
 	require.ErrorIs(t,
-		ValidateQuery("ALTER/**/USER bob PASSWORD 'secret'", noControls),
+		ValidateQuery("ALTER/**/USER bob PASSWORD 'secret'", SyntaxOracle, noControls),
 		ErrPasswordChangeBlocked)
 }
 
@@ -817,7 +817,7 @@ func TestValidateQuery_HintsStayAllowed(t *testing.T) {
 	for _, sql := range allowed {
 		before := sql
 
-		require.NoError(t, ValidateQuery(sql, readOnly), "should allow: %s", sql)
+		require.NoError(t, ValidateQuery(sql, SyntaxOracle, readOnly), "should allow: %s", sql)
 		require.NoError(t, ValidateOracleQuery(sql, readOnly), "should allow: %s", sql)
 		// The validators only ever read: the bytes the caller goes on to relay are
 		// the bytes it passed in.
@@ -834,139 +834,139 @@ func TestMatchableSQL_LiteralAware(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		syntax sqlCommentSyntax
+		syntax SQLSyntax
 		in     string
 		want   string
 	}{
 		{
 			name:   "block comment inside a literal is not a comment",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT * FROM t WHERE c = '/*' AND d = 1`,
 			want:   `SELECT * FROM t WHERE c = '/*' AND d = 1`,
 		},
 		{
 			name:   "line comment inside a literal is not a comment",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT * FROM t WHERE c = '-- not a comment' AND d = 1`,
 			want:   `SELECT * FROM t WHERE c = '-- not a comment' AND d = 1`,
 		},
 		{
 			name:   "doubled quote does not end the literal",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT 'it''s /* fine' FROM dual`,
 			want:   `SELECT 'it''s /* fine' FROM dual`,
 		},
 		{
 			name:   "quoted identifier shields a comment introducer",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT "co/*l" FROM t`,
 			want:   `SELECT "co/*l" FROM t`,
 		},
 		{
 			name:   "q-quote operator, bracket form",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT q'[it's /* fine]' FROM dual`,
 			want:   `SELECT q'[it's /* fine]' FROM dual`,
 		},
 		{
 			name:   "q-quote operator, brace form",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT q'{a -- b}' FROM dual`,
 			want:   `SELECT q'{a -- b}' FROM dual`,
 		},
 		{
 			name:   "q-quote operator, paren form",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT Q'(a /* b)' FROM dual`,
 			want:   `SELECT Q'(a /* b)' FROM dual`,
 		},
 		{
 			name:   "q-quote operator, angle form",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT q'<a -- b>' FROM dual`,
 			want:   `SELECT q'<a -- b>' FROM dual`,
 		},
 		{
 			name:   "q-quote operator, arbitrary delimiter",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT q'!a /* b!' FROM dual`,
 			want:   `SELECT q'!a /* b!' FROM dual`,
 		},
 		{
 			name:   "nq-quote operator",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT nq'[a /* b]' FROM dual`,
 			want:   `SELECT nq'[a /* b]' FROM dual`,
 		},
 		{
 			name:   "a column ending in q is not a quote operator",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT abq'x' /*c*/ FROM t`,
 			want:   `SELECT abq'x'   FROM t`,
 		},
 		{
 			name:   "comments are replaced, not deleted",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `ALTER/**/SESSION`,
 			want:   `ALTER SESSION`,
 		},
 		{
 			name:   "unterminated block comment runs to end of input",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     "SELECT 1 FROM dual /* and then",
 			want:   "SELECT 1 FROM dual  ",
 		},
 		{
 			name:   "line comment keeps its newline",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     "SELECT 1 -- note\nFROM dual",
 			want:   "SELECT 1  \nFROM dual",
 		},
 		{
 			name:   "unterminated literal falls back to the raw text",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT '/*x*/`,
 			want:   `SELECT '/*x*/`,
 		},
 		{
 			name:   "no comment introducer at all is returned untouched",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     `SELECT * FROM t WHERE a = 'b'`,
 			want:   `SELECT * FROM t WHERE a = 'b'`,
 		},
 		{
 			name:   "mysql hash comment",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "SELECT 1 # note\nFROM t",
 			want:   "SELECT 1  \nFROM t",
 		},
 		{
 			name:   "mysql hash is not a comment for the other dialects",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     "SELECT 1 # note\nFROM t",
 			want:   "SELECT 1 # note\nFROM t",
 		},
 		{
 			name:   "mysql requires whitespace after the double dash",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "SELECT 1--2 FROM t",
 			want:   "SELECT 1--2 FROM t",
 		},
 		{
 			name:   "the other dialects do not",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     "SELECT 1--2 FROM t",
 			want:   "SELECT 1 ",
 		},
 		{
 			name:   "mysql backslash escape does not end the literal",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     `SELECT '\'' /*c*/ FROM t`,
 			want:   `SELECT '\''   FROM t`,
 		},
 		{
 			name:   "mysql backtick identifier shields a comment introducer",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "SELECT `co/*l` /*c*/ FROM t",
 			want:   "SELECT `co/*l`   FROM t",
 		},
@@ -977,67 +977,67 @@ func TestMatchableSQL_LiteralAware(t *testing.T) {
 		// is an evasion rather than a leftover.
 		{
 			name:   "mysql executable comment, 5-digit version",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*!40101 SET GLOBAL x=1 */",
 			want:   "  SET GLOBAL x=1  ",
 		},
 		{
 			name:   "mysql executable comment, 6-digit version",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*!100101 SET GLOBAL x=1 */",
 			want:   "  SET GLOBAL x=1  ",
 		},
 		{
 			name:   "mysql executable comment, no version",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*!SET GLOBAL x=1*/",
 			want:   " SET GLOBAL x=1 ",
 		},
 		{
 			name:   "mysql executable comment wrapping only a keyword",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "SET /*!32302 GLOBAL */ max_connections=1",
 			want:   "SET   GLOBAL   max_connections=1",
 		},
 		{
 			name:   "mariadb executable comment, 6-digit version",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*M!100001 SET GLOBAL x=1 */",
 			want:   "  SET GLOBAL x=1  ",
 		},
 		{
 			name:   "mariadb executable comment, no version",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*M!SET GLOBAL x=1*/",
 			want:   " SET GLOBAL x=1 ",
 		},
 		{
 			name:   "unterminated executable comment falls back to the raw text",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*!40101 SET GLOBAL x=1",
 			want:   "/*!40101 SET GLOBAL x=1",
 		},
 		{
 			name:   "nested executable comment falls back to the raw text",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*!40101 /*!40102 SET GLOBAL x=1 */ */",
 			want:   "/*!40101 /*!40102 SET GLOBAL x=1 */ */",
 		},
 		{
 			name:   "plain comment inside an executable one falls back to the raw text",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "/*!40101 /*x*/ SET GLOBAL x=1 */",
 			want:   "/*!40101 /*x*/ SET GLOBAL x=1 */",
 		},
 		{
 			name:   "an executable comment is a plain comment for the other dialects",
-			syntax: syntaxStandard,
+			syntax: SyntaxOracle,
 			in:     "SELECT /*!40101 1 */ FROM t",
 			want:   "SELECT   FROM t",
 		},
 		{
 			name:   "a mysql optimizer hint is a plain comment",
-			syntax: syntaxMySQL,
+			syntax: SyntaxMySQL,
 			in:     "SELECT /*+ MAX_EXECUTION_TIME(1) */ 1",
 			want:   "SELECT   1",
 		},
@@ -1228,7 +1228,7 @@ func TestAlterSessionCarveOut_LeavesOtherDialectsAlone(t *testing.T) {
 		"INSERT INTO t VALUES (1)",
 	}
 	for _, sql := range writes {
-		assert.True(t, IsWriteQuery(sql), "still a write: %s", sql)
+		assert.True(t, IsWriteQuery(sql, SyntaxPostgres), "still a write: %s", sql)
 	}
 
 	ddl := []string{
@@ -1239,13 +1239,13 @@ func TestAlterSessionCarveOut_LeavesOtherDialectsAlone(t *testing.T) {
 		"TRUNCATE TABLE t",
 	}
 	for _, sql := range ddl {
-		assert.True(t, IsDDLQuery(sql), "still DDL: %s", sql)
+		assert.True(t, IsDDLQuery(sql, SyntaxPostgres), "still DDL: %s", sql)
 	}
 
 	// Reads stay reads; SET (PG/MySQL session settings) was never a write.
 	for _, sql := range []string{"SELECT 1", "SET search_path = x", "SET NAMES utf8mb4"} {
-		assert.False(t, IsWriteQuery(sql), "still not a write: %s", sql)
-		assert.False(t, IsDDLQuery(sql), "still not DDL: %s", sql)
+		assert.False(t, IsWriteQuery(sql, SyntaxPostgres), "still not a write: %s", sql)
+		assert.False(t, IsDDLQuery(sql, SyntaxPostgres), "still not DDL: %s", sql)
 	}
 }
 
@@ -1344,8 +1344,8 @@ func TestSelectInto_IsAWriteAndDDL(t *testing.T) {
 		t.Run("postgresql "+sql, func(t *testing.T) {
 			t.Parallel()
 
-			assert.True(t, IsWriteQuery(sql), "write")
-			assert.True(t, IsDDLQuery(sql), "ddl")
+			assert.True(t, IsWriteQuery(sql, SyntaxPostgres), "write")
+			assert.True(t, IsDDLQuery(sql, SyntaxPostgres), "ddl")
 		})
 	}
 
@@ -1357,8 +1357,8 @@ func TestSelectInto_IsAWriteAndDDL(t *testing.T) {
 		t.Run("postgresql "+sql, func(t *testing.T) {
 			t.Parallel()
 
-			assert.True(t, IsWriteQuery(sql), "write")
-			assert.True(t, IsDDLQuery(sql), "ddl")
+			assert.True(t, IsWriteQuery(sql, SyntaxPostgres), "write")
+			assert.True(t, IsDDLQuery(sql, SyntaxPostgres), "ddl")
 		})
 	}
 
@@ -1407,8 +1407,8 @@ func TestSelectInto_KeepsOtherIntosAlone(t *testing.T) {
 
 	// INSERT INTO … SELECT stays a write, and is not DDL.
 	for _, sql := range []string{"INSERT INTO t SELECT a FROM u", "INSERT INTO t (a) SELECT a FROM u WHERE b IN (SELECT b FROM v)"} {
-		assert.True(t, IsWriteQuery(sql), "write: %s", sql)
-		assert.False(t, IsDDLQuery(sql), "not ddl: %s", sql)
+		assert.True(t, IsWriteQuery(sql, SyntaxPostgres), "write: %s", sql)
+		assert.False(t, IsDDLQuery(sql, SyntaxPostgres), "not ddl: %s", sql)
 		require.NoError(t, ValidateMSSQLBatch(sql, blockDDL), "mssql block_ddl: %s", sql)
 	}
 
@@ -1423,8 +1423,8 @@ func TestSelectInto_KeepsOtherIntosAlone(t *testing.T) {
 		"SELECT a[1] FROM t WHERE b[c[1]] = 2",
 	}
 	for _, sql := range pgReads {
-		assert.False(t, IsWriteQuery(sql), "pg read: %s", sql)
-		assert.False(t, IsDDLQuery(sql), "pg not ddl: %s", sql)
+		assert.False(t, IsWriteQuery(sql, SyntaxPostgres), "pg read: %s", sql)
+		assert.False(t, IsDDLQuery(sql, SyntaxPostgres), "pg not ddl: %s", sql)
 	}
 
 	mssqlAllowed := []string{
@@ -1485,7 +1485,7 @@ func TestValidateOracleQuery_RefusesRenamePurgeFlashbackComment(t *testing.T) {
 	}
 
 	// PostgreSQL's COMMENT ON is DDL too.
-	assert.True(t, IsDDLQuery("COMMENT ON TABLE t IS 'x'"))
+	assert.True(t, IsDDLQuery("COMMENT ON TABLE t IS 'x'", SyntaxPostgres))
 }
 
 // TestValidateOracleQuery_RefusesAuditAnalyzeLock is the regression test for the
@@ -1529,8 +1529,8 @@ func TestValidateOracleQuery_RefusesAuditAnalyzeLock(t *testing.T) {
 	}
 
 	// Other dialects keep ANALYZE and LOCK: monitoring tools run them.
-	assert.False(t, IsWriteQuery("ANALYZE t"))
-	assert.False(t, IsDDLQuery("LOCK TABLE t IN SHARE MODE"))
+	assert.False(t, IsWriteQuery("ANALYZE t", SyntaxPostgres))
+	assert.False(t, IsDDLQuery("LOCK TABLE t IN SHARE MODE", SyntaxPostgres))
 }
 
 // TestValidateOracleLogonAlterSession: the logon statement gets the mid-session
@@ -1575,7 +1575,7 @@ func TestIsDDLQuery_ExplainAnalyze(t *testing.T) {
 		"EXPLAIN (ANALYZE, BUFFERS) CREATE MATERIALIZED VIEW v AS SELECT 1",
 		"EXPLAIN /* c */ ANALYZE SELECT 1 INTO t2",
 	} {
-		assert.True(t, IsDDLQuery(sql), "should be DDL: %s", sql)
+		assert.True(t, IsDDLQuery(sql, SyntaxPostgres), "should be DDL: %s", sql)
 	}
 
 	for _, sql := range []string{
@@ -1585,7 +1585,7 @@ func TestIsDDLQuery_ExplainAnalyze(t *testing.T) {
 		"EXPLAIN CREATE TABLE t AS SELECT 1",
 		"EXPLAINX",
 	} {
-		assert.False(t, IsDDLQuery(sql), "should not be DDL: %s", sql)
+		assert.False(t, IsDDLQuery(sql, SyntaxPostgres), "should not be DDL: %s", sql)
 	}
 }
 

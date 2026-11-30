@@ -35,7 +35,7 @@ import (
 // therefore refused rather than parsed: `USE otherdb; SELECT 1` is not a shape
 // dbbat can vouch for.
 func MySQLUseTarget(sql string) (string, bool) {
-	p := &useScanner{s: matchableSQL(sql, syntaxMySQL), syntax: syntaxMySQL}
+	p := &useScanner{s: matchableSQL(sql, SyntaxMySQL), syntax: SyntaxMySQL}
 
 	p.spaces()
 
@@ -82,7 +82,14 @@ func MySQLUseTarget(sql string) (string, bool) {
 // spell it without switching anything are the query hints `OPTION (USE PLAN …)`
 // and `OPTION (USE HINT (…))`, which are skipped by name.
 func MSSQLUseTargets(sql string) ([]string, bool) {
-	p := &useScanner{s: matchableSQL(sql, syntaxStandard), syntax: syntaxStandard}
+	// A batch the T-SQL lexer cannot read with one meaning (a nested comment or a
+	// bracketed identifier left open, a bare carriage return in a `--` comment)
+	// is not one a USE can be ruled out of.
+	if CheckSQLReadable(sql, SyntaxMSSQL) != nil {
+		return nil, false
+	}
+
+	p := &useScanner{s: matchableSQL(sql, SyntaxMSSQL), syntax: SyntaxMSSQL}
 
 	var targets []string
 
@@ -142,7 +149,7 @@ func MSSQLUseTargets(sql string) ([]string, bool) {
 type useScanner struct {
 	s      string
 	i      int
-	syntax sqlCommentSyntax
+	syntax SQLSyntax
 }
 
 func (p *useScanner) eof() bool { return p.i >= len(p.s) }
@@ -201,11 +208,11 @@ func (p *useScanner) name() (string, bool) {
 	}
 
 	switch c := p.s[p.i]; {
-	case c == '`' && p.syntax == syntaxMySQL:
+	case c == '`' && p.syntax == SyntaxMySQL:
 		return p.delimited('`')
 	case c == '"':
 		return p.delimited('"')
-	case c == '[' && p.syntax == syntaxStandard:
+	case c == '[' && p.syntax != SyntaxMySQL:
 		return p.delimited(']')
 	}
 
@@ -266,7 +273,7 @@ func (p *useScanner) bracketEnd() (int, bool) {
 }
 
 // isUseNameByte covers the unquoted identifier charset of both dialects.
-func isUseNameByte(c byte, syntax sqlCommentSyntax) bool {
+func isUseNameByte(c byte, syntax SQLSyntax) bool {
 	switch {
 	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
 		return true
@@ -280,7 +287,7 @@ func isUseNameByte(c byte, syntax sqlCommentSyntax) bool {
 		// T-SQL's temp-object and variable sigils. MySQL spells a comment with
 		// `#`, which the normalizer has already removed by the time this runs,
 		// so admitting it there would only ever be wrong.
-		return syntax == syntaxStandard
+		return syntax != SyntaxMySQL
 	default:
 		return false
 	}

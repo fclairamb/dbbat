@@ -32,7 +32,7 @@ var mssqlBatchDDLKeywords = []string{"CREATE", "ALTER", "DROP", "TRUNCATE"}
 // Ahead of the controls, and whatever the grant, it refuses a password change
 // anywhere in the batch (see mssqlBatchChangesPassword).
 func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
-	matchable := matchableSQL(sql, syntaxStandard)
+	matchable := matchableSQL(sql, SyntaxMSSQL)
 
 	// Every dbbat session to a server shares one upstream login: changing its
 	// password locks every other user out.
@@ -46,7 +46,7 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 
 	// SELECT … INTO <table> creates a table and fills it, with no keyword above
 	// in it. See selectsIntoTable.
-	selectInto := selectsIntoTable(matchable, true)
+	selectInto := selectsIntoTable(matchable, SyntaxMSSQL)
 
 	if grant.IsReadOnly() && (selectInto || mssqlBatchHasKeyword(matchable, mssqlBatchWriteKeywords)) {
 		return ErrReadOnlyViolation
@@ -63,7 +63,7 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 // comment-normalized T-SQL batch as a bare word. It fails closed: a literal or
 // bracketed identifier left open reports true.
 func mssqlBatchHasKeyword(s string, keywords []string) bool {
-	p := &useScanner{s: s, syntax: syntaxStandard}
+	p := &useScanner{s: s, syntax: SyntaxMSSQL}
 
 	for !p.eof() {
 		if end, isRun, ok := scanVerbatimRun(p.s, p.i, p.syntax); isRun {
@@ -126,7 +126,7 @@ func mssqlBatchHasKeyword(s string, keywords []string) bool {
 // behind an armed ALTER LOGIN is refused too: that fails closed. A literal or
 // bracketed identifier left open while armed reports true.
 func mssqlBatchChangesPassword(s string) bool {
-	p := &useScanner{s: s, syntax: syntaxStandard}
+	p := &useScanner{s: s, syntax: SyntaxMSSQL}
 	armed := false
 
 	for !p.eof() {
