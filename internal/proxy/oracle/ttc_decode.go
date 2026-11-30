@@ -1172,6 +1172,10 @@ func decodePiggybackExecSQL(ttcPayload []byte, wide64 bool) (*OALL8Result, error
 		return nil, fmt.Errorf("%w: could not find SQL text in piggyback exec payload", ErrEmptySQL)
 	}
 
+	if !located && fallbackReadingIsPartial(ttcPayload, wide64, stmt.Raw) {
+		truncated = true
+	}
+
 	return &OALL8Result{
 		SQL:       stmt.Text,
 		Binds:     extractExecBinds(ttcPayload, stmt, wide64),
@@ -1382,19 +1386,171 @@ func decodeExecSQL(ttcPayload []byte, wide64 bool) (*OALL8Result, error) {
 
 	// Scan for SQL text at known offsets across client drivers.
 	for offset := 50; offset <= 75 && offset < len(ttcPayload)-1; offset++ {
-		sql, err := extractSQLAtOffset(ttcPayload, offset)
-		if err == nil && sql != "" {
-			return &OALL8Result{SQL: sql}, nil
+		found, err := extractSQLAtOffsetText(ttcPayload, offset)
+		if err == nil && found.Text != "" {
+			return &OALL8Result{
+				SQL:       found.Text,
+				Truncated: fallbackReadingIsPartial(ttcPayload, wide64, found.Raw),
+			}, nil
 		}
 	}
 
 	// Fallback: find SQL keywords directly
 	sql, truncated := findSQLInPayload(ttcPayload)
 	if sql != "" {
-		return &OALL8Result{SQL: sql, Truncated: truncated}, nil
+		return &OALL8Result{
+			SQL:       sql,
+			Truncated: truncated || fallbackReadingIsPartial(ttcPayload, wide64, sql),
+		}, nil
 	}
 
 	return nil, fmt.Errorf("%w: could not find SQL text in JDBC exec payload", ErrEmptySQL)
+}
+
+// fallbackReadingIsPartial reports whether a statement the fallback scans
+// found (the offset window or the keyword scan, never the header-anchored
+// decode) must be treated as read only in part.
+//
+// Both scans stop at the first byte statement text cannot contain and assume
+// it is the TTC framing behind the statement. A client can put such a byte
+// *inside* the statement, in a comment, where the server ignores it: the
+// header-anchored decode then fails, the scan stops early, and the gate would
+// vet a prefix while the server runs the whole frame. Two signals expose that,
+// and either one makes the reading partial:
+//
+//   - the exec header walks and declares a statement longer than the reading
+//     (one byte of slack for the trailing NUL the OCI client counts);
+//   - the reading ends inside a comment or a quoted literal, where no complete
+//     statement can end. This one needs no header, so it also covers a frame
+//     whose header dbbat cannot walk.
+func fallbackReadingIsPartial(ttcPayload []byte, wide64 bool, reading string) bool {
+	if declared, ok := declaredExecSQLLength(ttcPayload, wide64); ok && len(reading) < declared-1 {
+		return true
+	}
+
+	return endsInsideCommentOrLiteral(reading)
+}
+
+// declaredExecSQLLength is the statement length an exec header declares, read
+// the way decodeExecStatementText reads it: at the start of the payload, or
+// behind a close-cursors list.
+func declaredExecSQLLength(ttcPayload []byte, wide64 bool) (int, bool) {
+	at := func(body []byte) (int, bool) {
+		if !isPiggybackExecHeader(body) || len(body) < execHeaderMinLen {
+			return 0, false
+		}
+
+		return execSQLLength(body, wide64)
+	}
+
+	if n, ok := at(ttcPayload); ok {
+		return n, true
+	}
+
+	if end, ok := closeCursorsEnd(ttcPayload); ok {
+		return at(ttcPayload[end:])
+	}
+
+	return 0, false
+}
+
+// endsInsideCommentOrLiteral reports whether Oracle SQL text stops inside a
+// `--` or `/* */` comment, or inside a '…', "…" or q'…' literal. It is a
+// fail-closed reading: any state other than plain text at the end counts.
+func endsInsideCommentOrLiteral(sql string) bool {
+	for i := 0; i < len(sql); {
+		next := skipCommentOrLiteral(sql, i)
+		if next < 0 {
+			return true
+		}
+
+		i = next
+	}
+
+	return false
+}
+
+// skipCommentOrLiteral returns the index just past the comment or literal that
+// opens at sql[i] (i+1 for plain text), or -1 when it never closes.
+func skipCommentOrLiteral(sql string, i int) int {
+	c := sql[i]
+	rest := sql[i:]
+
+	switch {
+	case strings.HasPrefix(rest, "--"):
+		return closeAt(i, strings.IndexAny(rest, "\r\n"), 1)
+	case strings.HasPrefix(rest, "/*"):
+		return closeAt(i+2, strings.Index(rest[2:], "*/"), 2)
+	case (c == 'q' || c == 'Q') && len(rest) > 2 && rest[1] == '\'' && !identifierByteBefore(sql, i):
+		return closeAt(i+3, strings.Index(rest[3:], string(qQuoteCloser(rest[2]))+"'"), 2)
+	case c == '\'' || c == '"':
+		return skipQuoted(sql, i)
+	default:
+		return i + 1
+	}
+}
+
+// closeAt turns an index of a closer found from base into the index past it.
+func closeAt(base, found, closerLen int) int {
+	if found < 0 {
+		return -1
+	}
+
+	return base + found + closerLen
+}
+
+// skipQuoted returns the index past the '…' or "…" run opening at sql[i], a
+// doubled quote being an escaped one, or -1 when the run never closes.
+func skipQuoted(sql string, i int) int {
+	quote := sql[i]
+
+	for j := i + 1; j < len(sql); j++ {
+		if sql[j] != quote {
+			continue
+		}
+
+		if j+1 < len(sql) && sql[j+1] == quote {
+			j++
+
+			continue
+		}
+
+		return j + 1
+	}
+
+	return -1
+}
+
+// identifierByteBefore reports whether sql[i] continues an identifier, so a
+// `q'` there is not a q-quote opener (`nq'…'` still is: N is the national
+// prefix, and treating it as an opener only makes the check stricter).
+func identifierByteBefore(sql string, i int) bool {
+	if i == 0 {
+		return false
+	}
+
+	b := sql[i-1]
+	if b == 'n' || b == 'N' {
+		return i >= 2 && isIdentifierByte(sql[i-2])
+	}
+
+	return isIdentifierByte(b)
+}
+
+// qQuoteCloser is the delimiter that closes a q-quote opened with d.
+func qQuoteCloser(d byte) byte {
+	switch d {
+	case '[':
+		return ']'
+	case '{':
+		return '}'
+	case '(':
+		return ')'
+	case '<':
+		return '>'
+	default:
+		return d
+	}
 }
 
 // findSQLKeywords is the keyword set the last-resort scan looks for. It is the
@@ -1608,17 +1764,10 @@ func equalFoldASCIIBytes(a, b []byte) bool {
 	return true
 }
 
-// extractSQLAtOffset tries to read a length-prefixed SQL string at the given
-// offset, returning the text to store.
-func extractSQLAtOffset(data []byte, offset int) (string, error) {
-	stmt, err := extractSQLAtOffsetText(data, offset)
-
-	return stmt.Text, err
-}
-
-// extractSQLAtOffsetText is extractSQLAtOffset keeping the verbatim run too, so
-// bind capture can still find the statement back in the payload by byte
-// comparison after repair — see extractPiggybackBinds.
+// extractSQLAtOffsetText reads a length-prefixed SQL string at the given
+// offset, keeping the verbatim run too, so bind capture can still find the
+// statement back in the payload by byte comparison after repair (see
+// extractPiggybackBinds).
 func extractSQLAtOffsetText(data []byte, offset int) (execStatement, error) {
 	if offset >= len(data) {
 		return execStatement{}, ErrOALL8TooShort
