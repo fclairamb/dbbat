@@ -39,9 +39,11 @@ type pendingQuery struct {
 	// statement (uuid.Nil when no hold happened), so the completion is an
 	// UPDATE on that row rather than a second INSERT.
 	approvalUID uuid.UUID
-	// prepareFor, when set, is the statement the upstream is about to hand
-	// back a prepared-statement handle for.
-	prepareFor string
+	// prepares, when set, holds one entry per request of the RPC message: the
+	// statement the upstream is about to hand back a prepared-statement handle
+	// for, or "" for a request that prepares nothing. Handles are paired with
+	// statements by position; see resultAccountant.bindPrepared.
+	prepares []string
 }
 
 // statement is what one client message turned out to be asking for.
@@ -63,8 +65,9 @@ type statement struct {
 	// refusal is a decision already reached while extracting the statement:
 	// an RPC form dbbat cannot reason about under this grant.
 	refusal error
-	// prepareFor is the statement a handle is about to be returned for.
-	prepareFor string
+	// prepares is pendingQuery.prepares: per request of the message, the
+	// statement a handle is about to be returned for ("" when none).
+	prepares []string
 }
 
 // interceptClientMessage is the clientMessageHook: every complete message the
@@ -127,9 +130,20 @@ func (s *session) describeRPC(requests []rpcRequest) statement {
 	st := statement{}
 	texts := make([]string, 0, len(requests))
 
-	for _, req := range requests {
+	for i, req := range requests {
 		st.params = appendParams(st.params, req.parameterValues())
 		texts = append(texts, s.describeRPCRequest(req, &st))
+
+		// One slot per request, so the N-th preparing request is paired with
+		// the handle its own part of the response returns, not with the last
+		// statement of the message.
+		if describedInline(req) && preparingProcs[req.procID] {
+			if st.prepares == nil {
+				st.prepares = make([]string, len(requests))
+			}
+
+			st.prepares[i], _ = req.statementText()
+		}
 	}
 
 	// Untruncated on purpose: holdIfNeeded matches approval patterns against
@@ -149,9 +163,6 @@ func (s *session) describeRPCRequest(req rpcRequest, st *statement) string {
 		st.enforce = append(st.enforce, req.statementTexts()...)
 
 		stmt, _ := req.statementText()
-		if preparingProcs[req.procID] {
-			st.prepareFor = stmt
-		}
 
 		return stmt
 
@@ -343,7 +354,7 @@ func (s *session) runStatement(ctx context.Context, payload []byte, st statement
 		params:      st.params,
 		start:       start,
 		approvalUID: approvalUID,
-		prepareFor:  st.prepareFor,
+		prepares:    st.prepares,
 	})
 
 	// The clock starts *now*, not at `start` above: start is when the client's

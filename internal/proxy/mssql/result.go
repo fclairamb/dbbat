@@ -74,9 +74,19 @@ type resultAccountant struct {
 	switched   bool
 
 	// handle is the first integer RETURNVALUE of the message, which for a
-	// prepare form is the prepared-statement handle.
+	// single prepare form is the prepared-statement handle.
 	handle    int64
 	haveHandl bool
+
+	// procsDone counts the DONEPROC tokens seen so far: in a response to an
+	// RPC message, each request's part ends on one, so it is the index of the
+	// request the tokens being read answer.
+	procsDone int
+	// requestHandles is the first integer RETURNVALUE of each request's part
+	// of the response, keyed by request index. handlesOverflow is set once it
+	// would grow past maxRequestHandles, which voids every pairing.
+	requestHandles  map[int]int64
+	handlesOverflow bool
 
 	tail messageTail
 }
@@ -350,6 +360,10 @@ func (a *resultAccountant) consumeDone(token byte, buf []byte) (int, error) {
 		a.haveCount = true
 	}
 
+	if token == tokenDoneProc {
+		a.procsDone++
+	}
+
 	return total, nil
 }
 
@@ -557,7 +571,8 @@ func (a *resultAccountant) capture(values []any) {
 }
 
 // consumeReturnValue parses a RETURNVALUE token, keeping the first integer one
-// because that is where a prepare form returns its statement handle.
+// of the message and of each request's part of it, because that is where a
+// prepare form returns its statement handle.
 func (a *resultAccountant) consumeReturnValue(buf []byte) (int, error) {
 	const ordinalLen = 2
 
@@ -591,14 +606,88 @@ func (a *resultAccountant) consumeReturnValue(buf []byte) (int, error) {
 		return 0, incompleteAs(err)
 	}
 
-	if !a.haveHandl && !isNull {
+	if !isNull {
 		if v, ok := integerValue(raw).(int64); ok {
-			a.handle = v
-			a.haveHandl = true
+			a.recordHandle(v)
 		}
 	}
 
 	return pos, nil
+}
+
+// maxRequestHandles bounds requestHandles against an upstream that answers
+// with an endless stream of procedure results.
+const maxRequestHandles = 4096
+
+// recordHandle keeps an integer RETURNVALUE if it is the first of the message
+// or of the request part it belongs to.
+func (a *resultAccountant) recordHandle(v int64) {
+	if !a.haveHandl {
+		a.handle = v
+		a.haveHandl = true
+	}
+
+	if _, seen := a.requestHandles[a.procsDone]; seen || a.handlesOverflow {
+		return
+	}
+
+	if len(a.requestHandles) >= maxRequestHandles {
+		a.handlesOverflow = true
+
+		return
+	}
+
+	if a.requestHandles == nil {
+		a.requestHandles = make(map[int]int64)
+	}
+
+	a.requestHandles[a.procsDone] = v
+}
+
+// bindPrepared remembers the handles this response returned against the
+// statements prepares says they were prepared with, pairing them by position:
+// the N-th request's handle is the first integer RETURNVALUE of the N-th
+// request's part of the response.
+//
+// A single-request message keeps the message's first integer RETURNVALUE. For
+// a message of several requests, the pairing must be one-to-one or nothing is
+// remembered: a later sp_execute of an unknown handle then fails closed under a
+// restrictive grant, which beats logging and approving it as another statement.
+func (a *resultAccountant) bindPrepared(prepares []string) {
+	s := a.session
+
+	if len(prepares) == 1 {
+		if prepares[0] != "" && a.haveHandl {
+			s.rememberPrepared(a.handle, prepares[0])
+		}
+
+		return
+	}
+
+	if a.handlesOverflow || a.procsDone != len(prepares) {
+		return
+	}
+
+	seen := make(map[int64]bool, len(prepares))
+
+	for i, sql := range prepares {
+		if sql == "" {
+			continue
+		}
+
+		handle, ok := a.requestHandles[i]
+		if !ok || handle == 0 || seen[handle] {
+			return
+		}
+
+		seen[handle] = true
+	}
+
+	for i, sql := range prepares {
+		if sql != "" {
+			s.rememberPrepared(a.requestHandles[i], sql)
+		}
+	}
 }
 
 // finish records the statement this response answered.
@@ -622,8 +711,8 @@ func (a *resultAccountant) finish(ctx context.Context) {
 		return
 	}
 
-	if pending.prepareFor != "" && a.haveHandl {
-		s.rememberPrepared(a.handle, pending.prepareFor)
+	if pending.prepares != nil {
+		a.bindPrepared(pending.prepares)
 	}
 
 	outcome := queryOutcome{
