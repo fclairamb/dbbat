@@ -39,3 +39,9 @@ Found by the security scan of 2026-11-30 (finding L2). Severity: Low. Any user w
 ## Resolved open questions
 
 - Narrow `getParameter` to an allowlist of the parameter names the recorded clients send; keep `hostInfo`. (autopilot: recommended answer)
+
+## Verification notes (real clients)
+
+- mongosh 7 (the `mongo:7` image's own binary, run in docker against the proxy under a read_only grant, PLAIN over TLS) connects and `db.version()` returns 7.0.48. Covered by `TestIntegration_Mongosh_ReadOnly` (skipped without docker).
+- Commands recorded for that session: `hello`/`ping`, `buildInfo` ($db admin), `endSessions`, plus two probes that dbbat refuses and mongosh swallows: `getParameter: "foo"` (a deliberately unknown name) and an `aggregate` on `admin.atlascli` (atlas-local detection, refused by the `$db` policy). No allowlist name was missing; `featureCompatibilityVersion`, `authenticationMechanisms`, `enableTestCommands` and `getLog: startupWarnings` are unchanged (this non-interactive `--eval` run did not issue `getLog`; the interactive shell does and it is covered by `TestIntegration_ConnectDiagnostics`).
+- Still unverified: Compass and the Java driver could not be run here.

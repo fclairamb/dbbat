@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -477,6 +478,56 @@ func TestIntegration_ConnectDiagnostics(t *testing.T) {
 		err := admin.RunCommand(ctx, cmd).Err()
 		require.Error(t, err, "%v", cmd)
 		assert.Contains(t, err.Error(), "dbbat:", "%v", cmd)
+	}
+}
+
+// TestIntegration_Mongosh_ReadOnly runs the real mongosh (the mongo image's own
+// binary, in docker, so it is skipped without docker) through the proxy under a
+// read_only grant: the connect handshake, the startup diagnostics and
+// db.version() must all work, and no command mongosh sends is refused by the
+// getParameter/getLog restrictions.
+func TestIntegration_Mongosh_ReadOnly(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker not available")
+	}
+
+	ctx := context.Background()
+	f := setupFixture(ctx, t)
+	f.replaceGrant(ctx, []string{"read_only"})
+
+	_, port, err := net.SplitHostPort(f.proxyAddr)
+	require.NoError(t, err)
+
+	uri := fmt.Sprintf("mongodb://%s:%s@host.docker.internal:%s/%s?authMechanism=PLAIN&authSource=%s&tls=true&tlsAllowInvalidCertificates=true&directConnection=true",
+		fixtureUser, fixturePass, port, testDBName, testDBName)
+
+	tctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+
+	//nolint:gosec // fixed arguments, test-only credentials
+	cmd := exec.CommandContext(tctx, "docker", "run", "--rm",
+		"--add-host=host.docker.internal:host-gateway", mongoImage(),
+		"mongosh", uri, "--quiet", "--eval", "print('VERSION=' + db.version()); db.runCommand({ping: 1})")
+	out, err := cmd.CombinedOutput()
+	t.Logf("mongosh output:\n%s", out)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "VERSION=")
+
+	time.Sleep(400 * time.Millisecond)
+
+	queries, err := f.store.ListQueries(ctx, store.QueryFilter{Limit: 200})
+	require.NoError(t, err)
+
+	for i := range queries {
+		t.Logf("recorded: %q err=%v", queries[i].SQLText, queries[i].Error)
+		// Two probes mongosh expects to fail and swallows: getParameter "foo"
+		// (a deliberately unknown name) and the atlas-local detection aggregate
+		// on admin.atlascli. Anything else refused is a missing allowlist entry.
+		if queries[i].Error != nil &&
+			!strings.HasPrefix(queries[i].SQLText, `getParameter {"getParameter":"foo"`) &&
+			!strings.HasPrefix(queries[i].SQLText, `aggregate {"aggregate":"atlascli"`) {
+			assert.Fail(t, "mongosh command refused", "%s: %s", queries[i].SQLText, *queries[i].Error)
+		}
 	}
 }
 
