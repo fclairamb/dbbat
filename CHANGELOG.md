@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.34.4](https://github.com/fclairamb/dbbat/compare/v0.34.3...v0.34.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/go-sql-driver/mysql to v1.11.0 ([#547](https://github.com/fclairamb/dbbat/issues/547)) ([2a8c686](https://github.com/fclairamb/dbbat/commit/2a8c6867b9b1839de0f99c63ff67a5fb10e9f4cb))
+* **deps:** update module github.com/parquet-go/parquet-go to v0.33.0 ([#549](https://github.com/fclairamb/dbbat/issues/549)) ([9b49ee5](https://github.com/fclairamb/dbbat/commit/9b49ee581fc0605145d1d61fa3f7cb0aeb902524))
+* **proxy:** close the 2026-11-30 security scan findings (tunnel refresh, row chain, MongoDB, SQL Server) ([#550](https://github.com/fclairamb/dbbat/issues/550)) ([1d9a62c](https://github.com/fclairamb/dbbat/commit/1d9a62ca6f604e289a8e7b78af37a67e21ed3db9))
+
 ## [0.34.3](https://github.com/fclairamb/dbbat/compare/v0.34.2...v0.34.3) (2026-11-26)
 
 
