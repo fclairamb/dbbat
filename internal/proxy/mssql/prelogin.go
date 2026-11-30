@@ -126,6 +126,9 @@ var (
 	// ErrPreloginNoTerminator — the option table never reached the 0xFF
 	// terminator token.
 	ErrPreloginNoTerminator = errors.New("mssql: PRELOGIN option table has no terminator")
+	// ErrPreloginTooLarge — the option table lists more options, or more blob
+	// bytes, than any PRELOGIN can legitimately carry.
+	ErrPreloginTooLarge = errors.New("mssql: PRELOGIN option table too large")
 	// ErrEncryptionNotSupported — the client cannot do TLS but the listener
 	// requires it (or the reverse).
 	ErrEncryptionNotSupported = errors.New("mssql: TLS encryption cannot be negotiated with this client")
@@ -206,12 +209,25 @@ func (m *preloginMessage) InstanceName() string {
 // a token byte plus a big-endian offset/length pair.
 const optionEntrySize = 5
 
+// maxPreloginOptions bounds the option table. MS-TDS defines eight tokens
+// (VERSION through NONCEOPT) and a real client or server sends each at most
+// once; the margin leaves room for tokens a later TDS revision may add.
+const maxPreloginOptions = 32
+
 // parsePrelogin decodes a PRELOGIN payload: a table of 5-byte entries
 // terminated by 0xFF, followed by the blobs those entries point at. Offsets are
 // relative to the start of the payload, i.e. just past the TDS packet header.
+//
+// Each blob is copied, so the parse is bounded twice before it allocates: by
+// maxPreloginOptions, and by requiring the declared blob lengths to add up to
+// no more than the payload. A real message's blobs are disjoint and fit inside
+// it; an option table whose entries all point at the same 64 KiB would
+// otherwise make one pre-authentication message cost a thousand times its own
+// size in retained memory.
 func parsePrelogin(payload []byte) (*preloginMessage, error) {
 	msg := &preloginMessage{}
 	pos := 0
+	blobBytes := 0
 
 	for {
 		if pos >= len(payload) {
@@ -233,6 +249,16 @@ func parsePrelogin(payload []byte) (*preloginMessage, error) {
 
 		if offset < 0 || length < 0 || offset+length > len(payload) {
 			return nil, fmt.Errorf("%w: option %#x at %d+%d", ErrPreloginTruncated, token, offset, length)
+		}
+
+		if len(msg.Options) >= maxPreloginOptions {
+			return nil, fmt.Errorf("%w: more than %d options", ErrPreloginTooLarge, maxPreloginOptions)
+		}
+
+		blobBytes += length
+		if blobBytes > len(payload) {
+			return nil, fmt.Errorf("%w: options declare %d blob bytes in a %d-byte payload",
+				ErrPreloginTooLarge, blobBytes, len(payload))
 		}
 
 		data := make([]byte, length)
