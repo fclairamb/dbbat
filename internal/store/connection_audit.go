@@ -116,6 +116,12 @@ const (
 	// definition there is none left to write it — only by
 	// Store.closeOrphans.
 	TerminationInstanceLost = "instance_lost"
+	// TerminationDatabaseSwitched — the upstream reported that the session's
+	// database changed to one its grant does not cover (SQL Server ENVCHANGE).
+	// dbbat refuses every `USE` it can read; this is the backstop for one it
+	// could not, and ends the session before a later statement is recorded
+	// against the wrong database.
+	TerminationDatabaseSwitched = "database_switched"
 )
 
 // ValidTerminationReasons is the closed vocabulary above, for validation and
@@ -127,6 +133,7 @@ var ValidTerminationReasons = []string{
 	TerminationGrantRevoked,
 	TerminationAdminTerminated,
 	TerminationInstanceLost,
+	TerminationDatabaseSwitched,
 }
 
 // SessionAuditEventTypes are the audit events one *session* produces, as opposed

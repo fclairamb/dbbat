@@ -165,7 +165,9 @@ type RowChainsResult struct {
 	Verified int64
 	// Unchained is how many query_rows predate the row chain migration.
 	// Nothing sealed them, so they are reported rather than counted as
-	// verified — the same treatment pre-anchor audit rows get.
+	// verified — the same treatment pre-anchor audit rows get. A MAC-less
+	// row whose capture cannot predate the row chain is not counted: it is a
+	// break (see rowOutsideChainExpr).
 	Unchained int64
 	// Archived is how many captures were not walked because their connection's
 	// rows live in the archive bucket: not a break. archived_at alone excuses
@@ -1120,7 +1122,12 @@ func (s *Store) VerifyRowChains(ctx context.Context, connectionUID *uuid.UUID) (
 	// written yet would otherwise be skipped.
 	s.FlushRowSeals(ctx)
 
-	unchained, err := s.countUnchainedRows(ctx, connectionUID)
+	chainStart, err := s.rowChainStart(ctx)
+	if err != nil {
+		return result, err
+	}
+
+	unchained, err := s.countUnchainedRows(ctx, connectionUID, nil, chainStart)
 	if err != nil {
 		return result, err
 	}
@@ -1146,7 +1153,7 @@ func (s *Store) VerifyRowChains(ctx context.Context, connectionUID *uuid.UUID) (
 	}
 
 	for _, uid := range uids {
-		one, err := s.VerifyRowChain(ctx, uid)
+		one, err := s.verifyRowChain(ctx, uid, chainStart)
 		if err != nil {
 			return result, err
 		}
@@ -1161,18 +1168,100 @@ func (s *Store) VerifyRowChains(ctx context.Context, connectionUID *uuid.UUID) (
 		}
 	}
 
+	// A capture made only of forged rows — no stamp, no seal, no chained row —
+	// is not enumerated above, so the stray rows are looked for store-wide too.
+	brk, err := s.findRowOutsideChain(ctx, connectionUID, nil, chainStart)
+	if err != nil {
+		return result, err
+	}
+
+	result.Break = brk
+
 	return result, nil
 }
 
-// countUnchainedRows counts captured rows written before the row chain
-// migration. They carry no MAC and none can be created after the fact.
-func (s *Store) countUnchainedRows(ctx context.Context, connectionUID *uuid.UUID) (int64, error) {
-	q := s.db.NewSelect().
-		Model((*QueryRowModel)(nil)).
+// rowChainStart is the earliest instant the row chain is known to have been
+// live: the created_at of the first chained query.rows_sealed entry. That
+// timestamp is inside the entry's MAC, so moving it breaks the audit chain, and
+// deleting the entry breaks it too. It is later than the real start (the first
+// seal is written after the first capture finished), which only errs towards
+// leaving a row Unchained. Zero when no capture was ever sealed.
+func (s *Store) rowChainStart(ctx context.Context) (time.Time, error) {
+	var first sql.NullTime
+
+	err := s.db.NewSelect().
+		Model((*AuditLog)(nil)).
+		ColumnExpr("MIN(al.created_at)").
+		Where("al.event_type = ?", AuditEventQueryRowsSealed).
+		Where("al.chain_seq IS NOT NULL").
+		Scan(ctx, &first)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to read when the row chain began: %w", err)
+	}
+
+	if !first.Valid {
+		return time.Time{}, nil
+	}
+
+	return first.Time, nil
+}
+
+// rowOutsideChainExpr is the condition under which a captured row with no MAC
+// (alias qr, its query joined as q) cannot be a pre-migration row, so it was
+// inserted around the chain:
+//
+//   - its query carries a row stamp, or a query.rows_sealed entry names it:
+//     both are only written for a chained capture;
+//   - its capture also has chained rows: one dbbat version writes a capture
+//     whole, so a capture is never half pre-migration;
+//   - its query was executed at or after rowChainStart. executed_at is sealed
+//     by the query chain, and the instant by the audit chain.
+//
+// What this cannot catch: a forged row in a capture that genuinely predates the
+// row chain. It reads as one more pre-migration row, and the Unchained count is
+// the only thing that moves. A store that ran keyed, then for a while without
+// its key, also has its keyless captures reported here: nothing tells them
+// apart from forgeries, which is the same call the audit chain makes.
+func rowOutsideChainExpr(chainStart time.Time) (string, []any) {
+	expr := "q.row_chain_mac IS NOT NULL" +
+		" OR EXISTS (SELECT 1 FROM query_rows c WHERE c.query_id = qr.query_id AND c.mac IS NOT NULL)" +
+		" OR q.uid IN (SELECT (e->>'query_uid')::uuid FROM audit_log a" +
+		" CROSS JOIN LATERAL jsonb_array_elements(a.details->'seals') e WHERE a.event_type = ?)"
+	args := []any{AuditEventQueryRowsSealed}
+
+	if !chainStart.IsZero() {
+		expr += " OR q.executed_at >= ?"
+		args = append(args, chainStart)
+	}
+
+	return "(" + expr + ")", args
+}
+
+// unchainedRowsQuery selects the MAC-less captured rows, joined to their query.
+func (s *Store) unchainedRowsQuery(model any) *bun.SelectQuery {
+	return s.db.NewSelect().
+		Model(model).
+		Join("JOIN queries AS q ON q.uid = qr.query_id").
 		Where("qr.mac IS NULL")
+}
+
+// countUnchainedRows counts captured rows written before the row chain
+// migration: rows with no MAC that rowOutsideChainExpr does not single out.
+// A MAC-less row it does single out is not counted here: it is a break, found
+// by findRowOutsideChain.
+func (s *Store) countUnchainedRows(
+	ctx context.Context, connectionUID, queryUID *uuid.UUID, chainStart time.Time,
+) (int64, error) {
+	outside, args := rowOutsideChainExpr(chainStart)
+
+	q := s.unchainedRowsQuery((*QueryRowModel)(nil)).Where("NOT "+outside, args...)
 
 	if connectionUID != nil {
-		q = q.Where("qr.query_id IN (SELECT uid FROM queries WHERE connection_id = ?)", *connectionUID)
+		q = q.Where("q.connection_id = ?", *connectionUID)
+	}
+
+	if queryUID != nil {
+		q = q.Where("qr.query_id = ?", *queryUID)
 	}
 
 	count, err := q.Count(ctx)
@@ -1183,22 +1272,62 @@ func (s *Store) countUnchainedRows(ctx context.Context, connectionUID *uuid.UUID
 	return count, nil
 }
 
+// findRowOutsideChain returns a break for the first captured row with no MAC
+// whose capture cannot predate the row chain (see rowOutsideChainExpr), or nil.
+// The walk reads chained rows only, so without this such a row was neither
+// verified nor flagged, while GetQueryRows served it as part of the capture.
+func (s *Store) findRowOutsideChain(
+	ctx context.Context, connectionUID, queryUID *uuid.UUID, chainStart time.Time,
+) (*ChainBreak, error) {
+	outside, args := rowOutsideChainExpr(chainStart)
+
+	var stray []QueryRowModel
+
+	q := s.unchainedRowsQuery(&stray).
+		ColumnExpr("qr.uid, qr.query_id, qr.row_number").
+		Where(outside, args...).
+		Order("qr.query_id ASC", "qr.row_number ASC", "qr.uid ASC").
+		Limit(1)
+
+	if connectionUID != nil {
+		q = q.Where("q.connection_id = ?", *connectionUID)
+	}
+
+	if queryUID != nil {
+		q = q.Where("qr.query_id = ?", *queryUID)
+	}
+
+	if err := q.Scan(ctx); err != nil {
+		return nil, fmt.Errorf("failed to look for captured rows outside the row chain: %w", err)
+	}
+
+	if len(stray) == 0 {
+		return nil, nil //nolint:nilnil // no break is the documented "nothing found" answer
+	}
+
+	row := stray[0]
+
+	return &ChainBreak{
+		UID: row.UID, ChainSeq: int64(row.RowNumber), QueryUID: &row.QueryID,
+		Reason: "captured row outside the chain: it carries no MAC, but its capture is stamped, sealed, " +
+			"has chained rows or was executed after the row chain began, so it is not a pre-migration row",
+	}, nil
+}
+
 // CountUnchainedCapturedRows counts one capture's rows written before the row
 // chain migration — the per-query counterpart of what VerifyRowChains reports
 // as Unchained. VerifyRowChain walks a single capture but only sees the rows
 // that carry a MAC, so a caller scoping to one query needs this to report the
 // same "nothing sealed these" number the sweep does.
 func (s *Store) CountUnchainedCapturedRows(ctx context.Context, queryUID uuid.UUID) (int64, error) {
-	count, err := s.db.NewSelect().
-		Model((*QueryRowModel)(nil)).
-		Where("qr.mac IS NULL").
-		Where("qr.query_id = ?", queryUID).
-		Count(ctx)
+	s.FlushRowSeals(ctx)
+
+	chainStart, err := s.rowChainStart(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("failed to count unchained captured rows: %w", err)
+		return 0, err
 	}
 
-	return count, nil
+	return s.countUnchainedRows(ctx, nil, &queryUID, chainStart)
 }
 
 // capturedQueryUIDs lists the captures worth walking, oldest first.
@@ -1261,15 +1390,30 @@ func (s *Store) capturedQueryUIDs(
 // gap that is not evidence of anything. Density is not what makes a deletion
 // detectable — the prev_mac linkage is. Removing a row from the middle leaves
 // its successor pointing at a MAC no surviving row has.
+//
+// A captured row with no MAC is not walked. It is a break when its capture
+// cannot predate the row chain (see rowOutsideChainExpr), and otherwise left to
+// CountUnchainedCapturedRows.
 func (s *Store) VerifyRowChain(ctx context.Context, queryUID uuid.UUID) (RowChainResult, error) {
-	result := RowChainResult{QueryUID: queryUID}
-
 	if !s.ChainEnabled() {
-		return result, ErrChainKeyUnavailable
+		return RowChainResult{QueryUID: queryUID}, ErrChainKeyUnavailable
 	}
 
 	// What this process sealed but has not written yet is evidence too.
 	s.FlushRowSeals(ctx)
+
+	chainStart, err := s.rowChainStart(ctx)
+	if err != nil {
+		return RowChainResult{QueryUID: queryUID}, err
+	}
+
+	return s.verifyRowChain(ctx, queryUID, chainStart)
+}
+
+// verifyRowChain is VerifyRowChain once the pending seals are flushed and the
+// row chain's start is known, so a sweep reads that instant once.
+func (s *Store) verifyRowChain(ctx context.Context, queryUID uuid.UUID, chainStart time.Time) (RowChainResult, error) {
+	result := RowChainResult{QueryUID: queryUID}
 
 	prevMAC := s.rowGenesisMAC(queryUID)
 
@@ -1318,6 +1462,19 @@ func (s *Store) VerifyRowChain(ctx context.Context, queryUID uuid.UUID) (RowChai
 			lastUID = row.UID
 			started = true
 		}
+	}
+
+	// Before the stamp checks: a forged row is the more specific diagnosis,
+	// and the stamps only count chained rows, so they would not see it.
+	brk, err := s.findRowOutsideChain(ctx, nil, &queryUID, chainStart)
+	if err != nil {
+		return result, err
+	}
+
+	if brk != nil {
+		result.Break = brk
+
+		return result, nil
 	}
 
 	if err := s.checkStampedRowHead(ctx, &result); err != nil {

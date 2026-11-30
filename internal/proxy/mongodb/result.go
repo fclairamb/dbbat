@@ -383,9 +383,23 @@ func (s *Session) recordQueryWith(
 	}
 }
 
+// credentialCommands are the commands whose body carries a credential or a
+// step of proving one (a PLAIN payload holds the password in clear). Post-auth
+// they are refused, and the refusal is recorded by name only.
+var credentialCommands = map[string]bool{
+	"saslStart":    true,
+	"saslContinue": true,
+	"authenticate": true,
+}
+
 // buildSQLText renders a command as "<name> <canonical-ExtJSON-of-body>",
-// truncated to maxSQLTextLen (contract: query logging).
+// truncated to maxSQLTextLen (contract: query logging). A credential command
+// is rendered as "<name> (redacted)".
 func buildSQLText(cmd string, body bson.Raw) string {
+	if credentialCommands[cmd] {
+		return cmd + " (redacted)"
+	}
+
 	extJSON, err := bson.MarshalExtJSON(body, false, false)
 	if err != nil {
 		return cmd

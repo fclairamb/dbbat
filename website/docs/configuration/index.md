@@ -673,6 +673,7 @@ whenever it ends a session on its own for a reason worth a human's attention:
 | `statement_timeout` | yes |
 | `admin_terminated` | yes — names the admin and their reason |
 | `quota_exceeded` | yes |
+| `database_switched` | yes — SQL Server reported a switch to a database the grant does not cover |
 | `grant_revoked` | no — already went through a human |
 | `grant_expired` | no — routine |
 | `instance_lost` | no — covered by infrastructure alerting elsewhere |

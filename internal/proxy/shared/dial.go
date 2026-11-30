@@ -54,17 +54,22 @@ type ServerResolver interface {
 // carrying one channel per session, and a Kubernetes cluster yields a shared
 // port-forward tunnel carrying one stream pair per session. A dead entry of
 // either kind is transparently rebuilt.
+//
+// A pooled entry also follows edits of the rows it was built from: each dial
+// re-reads them and rebuilds the entry when one's updated_at moved (see
+// viaDeps). A replaced SSH client is not closed under the sessions riding it:
+// it is closed when its last channel ends.
 type Dialer struct {
 	mu      sync.Mutex
-	clients map[uuid.UUID]*ssh.Client
-	tunnels map[uuid.UUID]*upstream.KubernetesTunnel
+	clients map[uuid.UUID]*sshEntry
+	tunnels map[uuid.UUID]*kubeEntry
 }
 
 // NewDialer builds an empty Dialer with its own via pools.
 func NewDialer() *Dialer {
 	return &Dialer{
-		clients: make(map[uuid.UUID]*ssh.Client),
-		tunnels: make(map[uuid.UUID]*upstream.KubernetesTunnel),
+		clients: make(map[uuid.UUID]*sshEntry),
+		tunnels: make(map[uuid.UUID]*kubeEntry),
 	}
 }
 
@@ -100,10 +105,10 @@ func (d *Dialer) DialUpstream(ctx context.Context, resolver ServerResolver, encr
 	}
 
 	if via.Protocol == store.ProtocolKubernetes {
-		return d.dialViaKubernetes(ctx, resolver, encryptionKey, srv, *srv.ViaUID)
+		return d.dialViaKubernetes(ctx, resolver, encryptionKey, srv, via)
 	}
 
-	return d.dialViaSSH(ctx, resolver, encryptionKey, srv, *srv.ViaUID)
+	return d.dialViaSSH(ctx, resolver, encryptionKey, srv, via)
 }
 
 // dialViaSSH opens a direct-tcpip channel to the target through a pooled
@@ -114,25 +119,26 @@ func (d *Dialer) dialViaSSH(
 	resolver ServerResolver,
 	encryptionKey []byte,
 	srv *store.Server,
-	viaUID uuid.UUID,
+	via *store.Server,
 ) (net.Conn, error) {
 	addr := net.JoinHostPort(srv.Host, strconv.Itoa(srv.Port))
 
-	client, err := d.sshClientFor(ctx, resolver, encryptionKey, viaUID, nil)
+	entry, err := d.sshEntryFor(ctx, resolver, encryptionKey, via.UID, nil, via)
 	if err != nil {
 		return nil, err
 	}
 
-	conn, err := client.DialContext(ctx, "tcp", addr)
+	conn, err := entry.dial(ctx, "tcp", addr)
 	if err != nil {
 		// The pooled client may be stale (bastion dropped the connection).
-		// Drop it and retry once with a fresh client.
-		d.drop(viaUID)
-		client, err = d.sshClientFor(ctx, resolver, encryptionKey, viaUID, nil)
+		// Retire it (sessions still on it keep running) and retry once with a
+		// fresh client.
+		d.retireSSH(via.UID, entry)
+		entry, err = d.sshEntryFor(ctx, resolver, encryptionKey, via.UID, nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		conn, err = client.DialContext(ctx, "tcp", addr)
+		conn, err = entry.dial(ctx, "tcp", addr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to dial %s through ssh bastion: %w", addr, err)
 		}
@@ -158,14 +164,16 @@ func (d *Dialer) dialViaKubernetes(
 	resolver ServerResolver,
 	encryptionKey []byte,
 	srv *store.Server,
-	viaUID uuid.UUID,
+	via *store.Server,
 ) (net.Conn, error) {
-	tunnel, err := d.kubernetesTunnelFor(ctx, resolver, encryptionKey, viaUID)
+	viaUID := via.UID
+
+	entry, err := d.kubernetesEntryFor(ctx, resolver, encryptionKey, viaUID, via)
 	if err != nil {
 		return nil, err
 	}
 
-	conn, err := tunnel.Dial(ctx, srv.Host, srv.Port)
+	conn, err := entry.tunnel.Dial(ctx, srv.Host, srv.Port)
 	if err == nil {
 		return conn, nil
 	}
@@ -174,53 +182,102 @@ func (d *Dialer) dialViaKubernetes(
 	// does not exist — fails identically on the second attempt. Retrying it
 	// would only double the API calls and evict a perfectly good pooled tunnel
 	// every time someone typos a host.
+	//
+	// The one exception is a failure the row itself can fix (a rejected token,
+	// a refused verb, a CA that no longer verifies) when the row has been
+	// edited since the tunnel was built — a token rotated *and* revoked in
+	// between the freshness check and this dial. The row is re-read once, and
+	// the tunnel rebuilt only if it moved, so this cannot loop.
 	if upstream.IsPermanentError(err) {
+		if isRowDependentFailure(err) {
+			current, checkErr := depsCurrent(ctx, resolver, entry.deps, nil)
+			if checkErr == nil && !current {
+				d.forgetTunnel(viaUID, entry)
+
+				return d.redialViaKubernetes(ctx, resolver, encryptionKey, srv, viaUID)
+			}
+		}
+
 		return nil, fmt.Errorf("failed to reach %s:%d through the kubernetes tunnel: %w",
 			srv.Host, srv.Port, err)
 	}
 
-	d.drop(viaUID)
+	d.forgetTunnel(viaUID, entry)
 
-	tunnel, retryErr := d.kubernetesTunnelFor(ctx, resolver, encryptionKey, viaUID)
-	if retryErr != nil {
-		return nil, retryErr
+	return d.redialViaKubernetes(ctx, resolver, encryptionKey, srv, viaUID)
+}
+
+// redialViaKubernetes is the single retry of dialViaKubernetes, against a
+// freshly built tunnel.
+func (d *Dialer) redialViaKubernetes(
+	ctx context.Context,
+	resolver ServerResolver,
+	encryptionKey []byte,
+	srv *store.Server,
+	viaUID uuid.UUID,
+) (net.Conn, error) {
+	entry, err := d.kubernetesEntryFor(ctx, resolver, encryptionKey, viaUID, nil)
+	if err != nil {
+		return nil, err
 	}
 
-	conn, retryErr = tunnel.Dial(ctx, srv.Host, srv.Port)
-	if retryErr != nil {
+	conn, err := entry.tunnel.Dial(ctx, srv.Host, srv.Port)
+	if err != nil {
 		return nil, fmt.Errorf("failed to reach %s:%d through the kubernetes tunnel: %w",
-			srv.Host, srv.Port, retryErr)
+			srv.Host, srv.Port, err)
 	}
 
 	return conn, nil
 }
 
-// kubernetesTunnelFor returns a pooled (or freshly built) tunnel for the
-// cluster row identified by uid.
+// kubernetesEntryFor returns a pooled (or freshly built) tunnel for the
+// cluster row identified by uid. A pooled tunnel whose cluster row (or bastion
+// chain) was edited since it was built is replaced. row, when non-nil, is the
+// cluster row the caller has just read.
 //
 // The cluster row may itself carry a via_uid pointing at an SSH bastion, in
 // which case every TCP connection to the API server is dialed through it. The
 // reverse nesting is refused rather than silently mis-dialed.
-func (d *Dialer) kubernetesTunnelFor(
+func (d *Dialer) kubernetesEntryFor(
 	ctx context.Context,
 	resolver ServerResolver,
 	encryptionKey []byte,
 	uid uuid.UUID,
-) (*upstream.KubernetesTunnel, error) {
+	row *store.Server,
+) (*kubeEntry, error) {
 	d.mu.Lock()
-	if t, ok := d.tunnels[uid]; ok {
-		d.mu.Unlock()
-		return t, nil
-	}
+	pooled, ok := d.tunnels[uid]
 	d.mu.Unlock()
 
-	cluster, err := resolver.GetServerByUID(ctx, uid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load kubernetes cluster: %w", err)
+	if ok {
+		current, err := depsCurrent(ctx, resolver, pooled.deps, row)
+		if err != nil {
+			return nil, err
+		}
+		if current {
+			return pooled, nil
+		}
+
+		d.forgetTunnel(uid, pooled)
+	}
+
+	cluster := row
+	if cluster == nil || cluster.UID != uid {
+		var err error
+
+		cluster, err = resolver.GetServerByUID(ctx, uid)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load kubernetes cluster: %w", err)
+		}
 	}
 	if cluster.Protocol != store.ProtocolKubernetes {
 		return nil, fmt.Errorf("%w: %s", ErrViaNotTunnel, uid)
 	}
+
+	// Work on a copy: decryption writes the plaintext token into the row, and
+	// the caller's row must stay as it was read.
+	cp := *cluster
+	cluster = &cp
 
 	// The ServiceAccount token rides in the row's encrypted password column, so
 	// it travels the same AAD-bound path as a database password.
@@ -244,14 +301,17 @@ func (d *Dialer) kubernetesTunnelFor(
 		cfg.InsecureSkipTLSVerify = kd.InsecureSkipTLSVerify
 	}
 
+	deps := viaDeps{}.with(uid, cluster.UpdatedAt)
+
 	if cluster.ViaUID != nil {
-		bastion, err := d.sshClientFor(ctx, resolver, encryptionKey, *cluster.ViaUID, nil)
+		bastion, err := d.sshEntryFor(ctx, resolver, encryptionKey, *cluster.ViaUID, nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		cfg.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			return bastion.DialContext(dialCtx, network, addr)
+		for k, v := range bastion.deps {
+			deps = deps.with(k, v)
 		}
+		cfg.DialContext = bastion.dial
 	}
 
 	// The constructor is the single source of truth for "this row configures no
@@ -271,17 +331,35 @@ func (d *Dialer) kubernetesTunnelFor(
 		return nil, err
 	}
 
+	entry := &kubeEntry{tunnel: tunnel, deps: deps}
+
 	d.mu.Lock()
-	// Another goroutine may have won the race; keep whichever is already pooled
-	// so concurrent sessions share one SPDY connection.
-	if existing, ok := d.tunnels[uid]; ok {
+	// Another goroutine may have won the race with a tunnel built from the same
+	// rows; keep whichever is already pooled so concurrent sessions share one
+	// client. One built from other rows is replaced.
+	if existing, ok := d.tunnels[uid]; ok && sameDeps(existing.deps, deps) {
 		d.mu.Unlock()
 		return existing, nil
 	}
-	d.tunnels[uid] = tunnel
+	d.tunnels[uid] = entry
 	d.mu.Unlock()
 
-	return tunnel, nil
+	return entry, nil
+}
+
+// sameDeps reports whether two entries were built from the same row versions.
+func sameDeps(a, b viaDeps) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for k, v := range a {
+		if w, ok := b[k]; !ok || !w.Equal(v) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // kubernetesUserAgent identifies dbbat in the cluster audit log, which is a
@@ -333,7 +411,12 @@ func (d *Dialer) ConnectBastion(
 	encryptionKey []byte,
 	uid uuid.UUID,
 ) (*ssh.Client, error) {
-	return d.sshClientFor(ctx, resolver, encryptionKey, uid, nil)
+	entry, err := d.sshEntryFor(ctx, resolver, encryptionKey, uid, nil, nil)
+	if entry == nil {
+		return nil, err
+	}
+
+	return entry.client, err
 }
 
 // ConnectKubernetes returns a pooled (or freshly built) tunnel for the
@@ -348,15 +431,20 @@ func (d *Dialer) ConnectKubernetes(
 	encryptionKey []byte,
 	uid uuid.UUID,
 ) (*upstream.KubernetesTunnel, error) {
-	return d.kubernetesTunnelFor(ctx, resolver, encryptionKey, uid)
+	entry, err := d.kubernetesEntryFor(ctx, resolver, encryptionKey, uid, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return entry.tunnel, nil
 }
 
 // Close tears down every pooled via entry. Used by short-lived dialers
 // (connectivity checks) so a probe does not leak an SSH connection.
 func (d *Dialer) Close() {
 	d.mu.Lock()
-	for uid, c := range d.clients {
-		_ = c.Close()
+	for uid, e := range d.clients {
+		e.closeNow()
 		delete(d.clients, uid)
 	}
 	// Kubernetes tunnels hold no socket of their own: the upgraded connection
@@ -368,34 +456,41 @@ func (d *Dialer) Close() {
 	d.mu.Unlock()
 }
 
-// drop removes a (presumed dead) via entry from the pool, closing it when it
-// owns a connection.
+// drop removes a (presumed dead) via entry from the pool. An SSH client is
+// retired rather than closed outright, so sessions still on it end on their
+// own terms.
 func (d *Dialer) drop(uid uuid.UUID) {
 	d.mu.Lock()
-	if c, ok := d.clients[uid]; ok {
-		_ = c.Close()
-		delete(d.clients, uid)
-	}
+	e, ok := d.clients[uid]
+	delete(d.clients, uid)
 	delete(d.tunnels, uid)
 	d.mu.Unlock()
+
+	if ok {
+		e.retire()
+	}
 }
 
-// sshClientFor returns a pooled (or freshly dialed) SSH client for the bastion
-// identified by uid. seen guards against via_uid cycles during multi-hop
-// resolution (the store validates this too, but the dialer must not loop).
-func (d *Dialer) sshClientFor(
+// sshEntryFor returns a pooled (or freshly dialed) SSH client for the bastion
+// identified by uid. A pooled client whose bastion row (or any hop of its jump
+// chain) was edited since it was dialed is retired and replaced. row, when
+// non-nil, is the bastion row the caller has just read. seen guards against
+// via_uid cycles during multi-hop resolution (the store validates this too,
+// but the dialer must not loop).
+//
+// When the handshake succeeds but the TOFU pin cannot be persisted, the pooled
+// entry is returned together with the error.
+func (d *Dialer) sshEntryFor(
 	ctx context.Context,
 	resolver ServerResolver,
 	encryptionKey []byte,
 	uid uuid.UUID,
 	seen map[uuid.UUID]bool,
-) (*ssh.Client, error) {
-	d.mu.Lock()
-	if c, ok := d.clients[uid]; ok {
-		d.mu.Unlock()
-		return c, nil
+	row *store.Server,
+) (*sshEntry, error) {
+	if pooled, ok, err := d.currentSSHEntry(ctx, resolver, uid, row); ok || err != nil {
+		return pooled, err
 	}
-	d.mu.Unlock()
 
 	if seen == nil {
 		seen = make(map[uuid.UUID]bool)
@@ -405,9 +500,14 @@ func (d *Dialer) sshClientFor(
 	}
 	seen[uid] = true
 
-	bastion, err := resolver.GetServerByUID(ctx, uid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load ssh bastion: %w", err)
+	bastion := row
+	if bastion == nil || bastion.UID != uid {
+		var err error
+
+		bastion, err = resolver.GetServerByUID(ctx, uid)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load ssh bastion: %w", err)
+		}
 	}
 	if bastion.Protocol == store.ProtocolKubernetes {
 		// The store lets this chain validate; the dialer is what has not grown
@@ -417,15 +517,10 @@ func (d *Dialer) sshClientFor(
 	if bastion.Protocol != store.ProtocolSSH {
 		return nil, fmt.Errorf("%w: %s", ErrBastionNotSSH, uid)
 	}
-	if err := bastion.DecryptSSHSecrets(encryptionKey); err != nil {
+
+	bastion, err := decryptedBastion(bastion, encryptionKey)
+	if err != nil {
 		return nil, err
-	}
-	// A bastion may authenticate by key only; decrypt the password just for the
-	// password-auth path (an empty/absent ciphertext means no password auth).
-	if len(bastion.PasswordEncrypted) > 0 {
-		if err := bastion.DecryptPassword(encryptionKey); err != nil {
-			return nil, err
-		}
 	}
 
 	auths, err := sshAuthMethods(bastion)
@@ -442,24 +537,11 @@ func (d *Dialer) sshClientFor(
 	}
 
 	bastionAddr := net.JoinHostPort(bastion.Host, strconv.Itoa(bastion.Port))
+	deps := viaDeps{}.with(uid, bastion.UpdatedAt)
 
-	// Obtain the raw connection to the bastion: direct, or through its own
-	// upstream bastion (multi-hop jump chain).
-	var rawConn net.Conn
-	if bastion.ViaUID == nil {
-		var nd net.Dialer
-		nd.Timeout = dialTimeout
-		rawConn, err = nd.DialContext(ctx, "tcp", bastionAddr)
-	} else {
-		var parent *ssh.Client
-		parent, err = d.sshClientFor(ctx, resolver, encryptionKey, *bastion.ViaUID, seen)
-		if err != nil {
-			return nil, err
-		}
-		rawConn, err = parent.DialContext(ctx, "tcp", bastionAddr)
-	}
+	rawConn, deps, err := d.bastionRawConn(ctx, resolver, encryptionKey, bastion, seen, deps)
 	if err != nil {
-		return nil, fmt.Errorf("failed to reach ssh bastion %s: %w", bastionAddr, err)
+		return nil, err
 	}
 
 	// ssh.NewClientConn has no context parameter, so a bastion that accepts the
@@ -479,7 +561,7 @@ func (d *Dialer) sshClientFor(
 
 	_ = rawConn.SetDeadline(time.Time{})
 
-	client := ssh.NewClient(sshConn, chans, reqs)
+	entry := &sshEntry{client: ssh.NewClient(sshConn, chans, reqs), deps: deps}
 
 	// TOFU: persist the host key learned on first connect.
 	if recordedKey != "" && (bastion.SSHData() == nil || bastion.SSHData().KnownHostKey == "") {
@@ -487,23 +569,125 @@ func (d *Dialer) sshClientFor(
 			// Non-fatal: the connection works, we just failed to pin. Surface
 			// via error so the caller can log, but keep the client usable by
 			// pooling it first.
-			d.pool(uid, client)
-			return client, fmt.Errorf("connected but failed to pin ssh host key: %w", err)
+			d.pool(uid, entry)
+			return entry, fmt.Errorf("connected but failed to pin ssh host key: %w", err)
 		}
 	}
 
-	d.pool(uid, client)
-	return client, nil
+	d.pool(uid, entry)
+	return entry, nil
 }
 
-// pool stores client under uid, closing any client it displaces.
-func (d *Dialer) pool(uid uuid.UUID, client *ssh.Client) {
-	d.mu.Lock()
-	if existing, ok := d.clients[uid]; ok && existing != client {
-		_ = existing.Close()
+// decryptedBastion returns a copy of the bastion row with its SSH secrets and
+// password decrypted. It works on a copy because decryption writes plaintext
+// into the row, and the caller's row must stay as it was read.
+func decryptedBastion(row *store.Server, encryptionKey []byte) (*store.Server, error) {
+	bastion := *row
+	if row.ProtocolData != nil {
+		pd := *row.ProtocolData
+		if pd.SSH != nil {
+			sd := *pd.SSH
+			pd.SSH = &sd
+		}
+		bastion.ProtocolData = &pd
 	}
-	d.clients[uid] = client
+
+	if err := bastion.DecryptSSHSecrets(encryptionKey); err != nil {
+		return nil, err
+	}
+	// A bastion may authenticate by key only; decrypt the password just for the
+	// password-auth path (an empty/absent ciphertext means no password auth).
+	if len(bastion.PasswordEncrypted) > 0 {
+		if err := bastion.DecryptPassword(encryptionKey); err != nil {
+			return nil, err
+		}
+	}
+
+	return &bastion, nil
+}
+
+// bastionRawConn obtains the raw connection to the bastion: direct, or through
+// its own upstream bastion (multi-hop jump chain), in which case the parent's
+// row versions are added to deps. Through a parent, the raw connection is a
+// channel counted on the parent's entry, so a retired parent stays up as long
+// as this client does.
+func (d *Dialer) bastionRawConn(
+	ctx context.Context,
+	resolver ServerResolver,
+	encryptionKey []byte,
+	bastion *store.Server,
+	seen map[uuid.UUID]bool,
+	deps viaDeps,
+) (net.Conn, viaDeps, error) {
+	bastionAddr := net.JoinHostPort(bastion.Host, strconv.Itoa(bastion.Port))
+
+	var (
+		rawConn net.Conn
+		err     error
+	)
+
+	if bastion.ViaUID == nil {
+		var nd net.Dialer
+		nd.Timeout = dialTimeout
+		rawConn, err = nd.DialContext(ctx, "tcp", bastionAddr)
+	} else {
+		parent, parentErr := d.sshEntryFor(ctx, resolver, encryptionKey, *bastion.ViaUID, seen, nil)
+		if parentErr != nil {
+			return nil, nil, parentErr
+		}
+		for k, v := range parent.deps {
+			deps = deps.with(k, v)
+		}
+		rawConn, err = parent.dial(ctx, "tcp", bastionAddr)
+	}
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to reach ssh bastion %s: %w", bastionAddr, err)
+	}
+
+	return rawConn, deps, nil
+}
+
+// currentSSHEntry returns the pooled client for uid when it was built from the
+// current version of its rows, retiring it when one of them was edited. ok is
+// false when there is nothing usable in the pool.
+func (d *Dialer) currentSSHEntry(
+	ctx context.Context,
+	resolver ServerResolver,
+	uid uuid.UUID,
+	row *store.Server,
+) (*sshEntry, bool, error) {
+	d.mu.Lock()
+	pooled, ok := d.clients[uid]
 	d.mu.Unlock()
+
+	if !ok {
+		return nil, false, nil
+	}
+
+	current, err := depsCurrent(ctx, resolver, pooled.deps, row)
+	if err != nil {
+		return nil, false, err
+	}
+	if current && !pooled.isClosed() {
+		return pooled, true, nil
+	}
+
+	d.retireSSH(uid, pooled)
+
+	return nil, false, nil
+}
+
+// pool stores entry under uid, retiring any entry it displaces.
+func (d *Dialer) pool(uid uuid.UUID, entry *sshEntry) {
+	d.mu.Lock()
+	existing, ok := d.clients[uid]
+	d.clients[uid] = entry
+	d.mu.Unlock()
+
+	if ok && existing != entry {
+		existing.retire()
+	}
 }
 
 // ErrServerViaCycleDial mirrors store.ErrServerViaCycle for the dial path.

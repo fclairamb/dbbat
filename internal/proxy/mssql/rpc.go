@@ -66,6 +66,34 @@ var wellKnownProcNames = map[uint16]string{
 	spPrepExec: "sp_prepexec", spPrepExecRPC: "sp_prepexecrpc", spUnprepare: "sp_unprepare",
 }
 
+// wellKnownProcIDs is wellKnownProcNames reversed.
+var wellKnownProcIDs = func() map[string]uint16 {
+	ids := make(map[string]uint16, len(wellKnownProcNames))
+	for id, name := range wellKnownProcNames {
+		ids[name] = id
+	}
+
+	return ids
+}()
+
+// wellKnownProcIDByName resolves a procedure name sent in full onto the
+// well-known id it stands for: case-folded, with any schema or database prefix
+// and identifier delimiters dropped (`[sys].[SP_EXECUTESQL]` is sp_executesql).
+//
+// The prefix is dropped rather than required to be `sys`: SQL Server resolves
+// an sp_ name to the system procedure from any schema, and `otherdb.sys.…` runs
+// the same procedure in another database's context, which is what a three-part
+// name is documented to do. Either way the statement it carries is what dbbat
+// has to read.
+func wellKnownProcIDByName(name string) (uint16, bool) {
+	name = strings.NewReplacer("[", "", "]", "", `"`, "").Replace(strings.TrimSpace(name))
+	name = strings.ToLower(name[strings.LastIndexByte(name, '.')+1:])
+
+	id, ok := wellKnownProcIDs[name]
+
+	return id, ok
+}
+
 // rpcParam is one decoded RPC parameter.
 type rpcParam struct {
 	name   string
@@ -85,8 +113,8 @@ func (p rpcParam) text() string {
 type rpcRequest struct {
 	// name is the procedure name, filled in for the by-id form too.
 	name string
-	// procID is the well-known id, or procIDByNameMarker when the client sent
-	// a name.
+	// procID is the well-known id — sent as one, or resolved from a name that
+	// spells a well-known procedure — or procIDByNameMarker for any other name.
 	procID uint16
 	params []rpcParam
 }
@@ -227,6 +255,14 @@ func parseRPCRequest(payload []byte, pos int) (rpcRequest, int, error) {
 		req.procID = procIDByNameMarker
 		req.name = ucs2ToString(payload[pos : pos+size])
 		pos += size
+
+		// `sp_executesql` by name is the same procedure as its id: classified,
+		// enforced and logged the same way. Leaving it to the stored-procedure
+		// path forwarded its statement unread under a full-write grant, USE
+		// included. The name stays as the client sent it.
+		if id, ok := wellKnownProcIDByName(req.name); ok {
+			req.procID = id
+		}
 	}
 
 	// OptionFlags.
@@ -355,6 +391,18 @@ func (r rpcRequest) statementParamIndex() (int, bool) {
 	return shared.MSSQLStatementParamIndex(name)
 }
 
+// carriesStatement reports whether the request names a SQL-carrying system
+// procedure, whether or not dbbat could read the statement it carries.
+func (r rpcRequest) carriesStatement() bool {
+	if !r.isWellKnown() {
+		return false
+	}
+
+	_, ok := r.statementParamIndex()
+
+	return ok
+}
+
 // handleParamIndex is where the forms that execute something prepared earlier
 // put the handle they execute.
 var handleParamIndex = map[uint16]int{
@@ -442,7 +490,8 @@ func (r rpcRequest) integerParam(i int) (int64, bool) {
 	}
 }
 
-// isWellKnown reports whether the request used the procedure-id shorthand.
+// isWellKnown reports whether the request names one of the well-known system
+// procedures: through the procedure-id shorthand, or by its name.
 func (r rpcRequest) isWellKnown() bool {
 	return r.procID != procIDByNameMarker
 }

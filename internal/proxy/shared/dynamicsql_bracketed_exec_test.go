@@ -51,13 +51,36 @@ func TestBareExecStillExtracted(t *testing.T) {
 }
 
 // TestBracketedExecAllowedUnderFullWrite is the second positive control: the
-// fail-closed behavior is scoped to grants that refuse opaque dynamic SQL
+// fail-closed behavior here is scoped to grants that refuse opaque dynamic SQL
 // (read_only/block_ddl). A full-write grant, which may run DDL anyway, is left
-// untouched — the bracketed form is not refused there.
+// untouched by this layer — the MSSQL proxy refuses the bracketed form on its
+// own, through DynamicSQL.DelimitedSQLProcedure, because it cannot check it for
+// a database switch (internal/proxy/mssql/database_switch_test.go).
 func TestBracketedExecAllowedUnderFullWrite(t *testing.T) {
 	t.Parallel()
 
 	fullWrite := controlGrant()
 
 	require.NoError(t, validateMSSQL("EXEC [sp_executesql] N'DROP TABLE t'", fullWrite))
+}
+
+// TestDelimitedSQLProcedureIsFlagged pins the flag the MSSQL proxy refuses on:
+// set for a SQL-carrying system procedure named behind a delimiter, and for
+// nothing else that is opaque.
+func TestDelimitedSQLProcedureIsFlagged(t *testing.T) {
+	t.Parallel()
+
+	for sql, want := range map[string]bool{
+		"EXEC [sp_executesql] N'USE otherdb'":        true,
+		"EXEC [sys].[sp_executesql] N'SELECT 1'":     true,
+		`EXECUTE "sp_prepare" @h OUT, NULL, N'x', 1`: true,
+		"EXEC(@sql)":                     false,
+		"EXEC sp_executesql @sql":        false,
+		"EXEC [dbo].[Recalc] 1":          false,
+		"EXEC sp_executesql N'SELECT 1'": false,
+	} {
+		dyn, readable := MSSQLDynamicSQL(sql)
+		require.Truef(t, readable, "%q must be readable", sql)
+		require.Equalf(t, want, dyn.DelimitedSQLProcedure, "DelimitedSQLProcedure for %q", sql)
+	}
 }

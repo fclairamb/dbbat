@@ -70,6 +70,8 @@ function terminationReasonLabel(reason: string): string {
       return "An administrator ended this session";
     case "instance_lost":
       return "The dbbat process serving this session stopped; the row was closed by the crash reconcile";
+    case "database_switched":
+      return "The session switched to a database its grant does not cover";
     default:
       return reason;
   }

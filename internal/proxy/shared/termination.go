@@ -27,6 +27,8 @@ func TerminationReasonFor(err error) string {
 		return store.TerminationGrantExpired
 	case errors.Is(err, ErrByteQuotaExceeded):
 		return store.TerminationQuotaExceeded
+	case errors.Is(err, ErrDatabaseSwitched):
+		return store.TerminationDatabaseSwitched
 	default:
 		return ""
 	}
