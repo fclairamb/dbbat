@@ -219,6 +219,33 @@ func TestPlainSPExecuteSQLBatchStillRuns(t *testing.T) {
 	}
 }
 
+// TestVariableSPExecuteSQLRunsUnderFullWriteAndTheBackstopCatchesTheSwitch pins
+// the scope decision: a variable-carried statement (`EXEC sp_executesql @sql`)
+// is not read, so it is forwarded under full write; a USE it hides is caught by
+// the ENVCHANGE that the upstream then reports.
+func TestVariableSPExecuteSQLRunsUnderFullWriteAndTheBackstopCatchesTheSwitch(t *testing.T) {
+	t.Parallel()
+
+	for _, sql := range []string{
+		"EXEC sp_executesql @sql",
+		"EXEC sp_executesql @stmt = @sql",
+	} {
+		require.NoError(t, switchSession(t).validate(statement{text: sql, enforce: []string{sql}}), sql)
+	}
+
+	s, peer := envChangeSession(t)
+
+	reply := databaseEnvChange("otherdb", "AppDb")
+	reply = append(reply, buildDoneToken(0, 0)...)
+	s.accountServerPacket(context.Background(), packetTypeReply, reply, true)
+
+	assert.Equal(t, store.TerminationDatabaseSwitched, s.recordedTermination().Reason)
+
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	_, err := peer.Read(make([]byte, 1))
+	require.Error(t, err)
+}
+
 // databaseEnvChange encodes a database ENVCHANGE token.
 func databaseEnvChange(newDB, oldDB string) []byte {
 	body := writeBVarchar(nil, newDB)

@@ -38,3 +38,4 @@ Under a full-write grant, both forward a `USE otherdb` that dbbat never sees. Th
 ## Resolved open questions
 
 - Do step 3 now: end the session on an observed database change. (autopilot: recommended answer)
+- Scope of step 2: the refusal covers the delimited `EXEC [sp_executesql] N'...'` form and unreadable SQL-carrying RPCs; `EXEC sp_executesql @sql`, `@stmt = @sql` and `EXEC sp_prepare ... @sql` under full write keep running, and the step 3 ENVCHANGE backstop covers a USE they hide. (autopilot: decision)
