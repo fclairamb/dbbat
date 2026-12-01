@@ -355,6 +355,49 @@ test.describe("Users Management", () => {
     await expect(page.getByTestId("edit-user-username")).toHaveCount(0);
   });
 
+  test("a failed users fetch shows a retryable error, not not-found", async ({
+    authenticatedPage: page,
+  }) => {
+    let failing = true;
+    await page.route(/\/api\/v1\/users(\?.*)?$/, (route) =>
+      failing
+        ? route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "internal", message: "boom" }),
+          })
+        : route.continue()
+    );
+    await page.goto("users/00000000-0000-0000-0000-000000000000");
+    await expect(page.getByTestId("load-error")).toBeVisible();
+    await expect(page.getByTestId("entity-not-found")).toHaveCount(0);
+
+    failing = false;
+    await page.getByTestId("load-error-retry").click();
+    await expect(page.getByTestId("entity-not-found")).toBeVisible();
+  });
+
+  test("a failed query detail fetch is an error, a 404 is not found", async ({
+    authenticatedPage: page,
+  }) => {
+    const uid = "00000000-0000-0000-0000-000000000000";
+    let status = 500;
+    await page.route(`**/api/v1/queries/${uid}`, (route) =>
+      route.fulfill({
+        status,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "x", message: "failed" }),
+      })
+    );
+    await page.goto(`queries/${uid}`);
+    await expect(page.getByTestId("load-error")).toBeVisible();
+    await expect(page.getByTestId("entity-not-found")).toHaveCount(0);
+
+    status = 404;
+    await page.getByTestId("load-error-retry").click();
+    await expect(page.getByTestId("entity-not-found")).toBeVisible();
+  });
+
   test("a viewer is refused on the user edit routes", async ({ page }) => {
     await loginAs(page, "viewer", "viewer");
     await page.goto("users/00000000-0000-0000-0000-000000000000");

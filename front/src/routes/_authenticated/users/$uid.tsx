@@ -6,7 +6,7 @@ import {
   useLastRoleSyncs,
 } from "@/api";
 import { AccessDenied } from "@/components/shared/AccessDenied";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader } from "@/components/shared/LoadingSpinner";
 import { EditUserForm } from "@/components/users/UserForms";
 import { useAuth } from "@/contexts/AuthContext";
@@ -21,7 +21,7 @@ function EditUserPage() {
   const { user } = useAuth();
   const canUpdate = canUpdateUser(user?.roles);
 
-  const { data: users, isLoading } = useUsers();
+  const { data: users, isLoading, error: loadError, refetch } = useUsers();
   const { data: roleMapping } = useSsoRoleMapping();
   const { data: lastSyncs } = useLastRoleSyncs({
     enabled: canViewAudit(user?.roles),
@@ -29,6 +29,16 @@ function EditUserPage() {
 
   if (!canUpdate) return <AccessDenied requiredRole="admin" />;
   if (isLoading) return <PageLoader />;
+  if (loadError)
+    return (
+      <LoadError
+        what="user"
+        error={loadError}
+        onRetry={() => void refetch()}
+        backTo="/users"
+        backLabel="Back to users"
+      />
+    );
 
   const target = users?.find((u) => u.uid === uid);
   if (!target) {

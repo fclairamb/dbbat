@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useGrantDefinitions } from "@/api";
 import { AccessDenied } from "@/components/shared/AccessDenied";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader } from "@/components/shared/LoadingSpinner";
 import { GrantDefinitionForm } from "@/components/grant-definitions/GrantDefinitionForm";
 import { useAuth } from "@/contexts/AuthContext";
@@ -20,12 +20,27 @@ function EditGrantDefinitionPage() {
   const { uid } = Route.useParams();
   const { user } = useAuth();
   const isAdmin = canManageGrantDefinitions(user?.roles);
-  const { data: definitions, isLoading } = useGrantDefinitions({
+  const {
+    data: definitions,
+    isLoading,
+    error: loadError,
+    refetch,
+  } = useGrantDefinitions({
     active_only: true,
   });
 
   if (!isAdmin) return <AccessDenied requiredRole="admin" />;
   if (isLoading) return <PageLoader />;
+  if (loadError)
+    return (
+      <LoadError
+        what="grant definition"
+        error={loadError}
+        onRetry={() => void refetch()}
+        backTo="/grant-definitions"
+        backLabel="Back to grant definitions"
+      />
+    );
 
   const definition = definitions?.find((d) => d.uid === uid && d.is_active);
   if (!definition) {

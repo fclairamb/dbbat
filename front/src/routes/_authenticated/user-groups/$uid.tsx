@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useUserGroups } from "@/api";
 import { AccessDenied } from "@/components/shared/AccessDenied";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader } from "@/components/shared/LoadingSpinner";
 import { UserGroupForm } from "@/components/user-groups/UserGroupForm";
 import { useAuth } from "@/contexts/AuthContext";
@@ -16,10 +16,25 @@ function EditUserGroupPage() {
   const { uid } = Route.useParams();
   const { user } = useAuth();
   const isAdmin = canManageUserGroups(user?.roles);
-  const { data: groups, isLoading } = useUserGroups({ enabled: isAdmin });
+  const {
+    data: groups,
+    isLoading,
+    error: loadError,
+    refetch,
+  } = useUserGroups({ enabled: isAdmin });
 
   if (!isAdmin) return <AccessDenied requiredRole="admin" />;
   if (isLoading) return <PageLoader />;
+  if (loadError)
+    return (
+      <LoadError
+        what="user group"
+        error={loadError}
+        onRetry={() => void refetch()}
+        backTo="/user-groups"
+        backLabel="Back to user groups"
+      />
+    );
 
   const group = groups?.find((g) => g.uid === uid);
   if (!group) {
