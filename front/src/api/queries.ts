@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "./client";
 import type { components } from "./schema";
 import { downloadBlob } from "@/lib/download";
+import { relativeStartTime } from "@/lib/relative-time";
 
 // Type aliases for convenience
 export type User = components["schemas"]["User"];
@@ -1251,6 +1252,12 @@ export function useQueries(
     approval_status?: string;
     start_time?: string;
     end_time?: string;
+    /**
+     * Relative window (`1h`, `1d`, `1w`). Resolved to `start_time` when the
+     * request is sent, not when the key is built: the key stays stable and
+     * every refetch moves the window forward. Wins over `start_time`.
+     */
+    since?: string;
     before?: string;
     limit?: number;
     offset?: number;
@@ -1263,8 +1270,12 @@ export function useQueries(
   return useQuery({
     queryKey: ["queries", filters],
     queryFn: async (): Promise<Query[]> => {
+      const { since, ...query } = filters ?? {};
+      if (since) {
+        query.start_time = relativeStartTime(since) ?? query.start_time;
+      }
       const response = await apiClient.GET("/queries", {
-        params: { query: filters as Record<string, unknown> },
+        params: { query: query as Record<string, unknown> },
       });
       if (response.error) {
         throw new Error(response.error.message || "Failed to load queries");

@@ -189,6 +189,58 @@ test.describe("Observability filters", () => {
     await expect(page).not.toHaveURL(/[?&]end_time=/);
   });
 
+  test("queries: a relative window stays relative and resolves on fetch", async ({
+    authenticatedPage: page,
+  }) => {
+    await page.goto("queries");
+    await page.waitForLoadState("networkidle");
+
+    // A preset: the URL keeps "1h", the request carries a resolved start_time.
+    const presetRequest = page.waitForRequest(
+      (request) =>
+        request.url().includes("/queries") &&
+        request.url().includes("start_time="),
+    );
+    const before = Date.now();
+    await page.getByTestId("filter-since-1h").click();
+    const request = await presetRequest;
+    await expect(page).toHaveURL(/[?&]since=1h/);
+    await expect(page).not.toHaveURL(/[?&]start_time=/);
+    const sent = new URL(request.url()).searchParams.get("start_time");
+    expect(sent).not.toBeNull();
+    const sentMs = new Date(sent as string).getTime();
+    expect(sentMs).toBeGreaterThan(before - 3_600_000 - 60_000);
+    expect(sentMs).toBeLessThan(Date.now() - 3_600_000 + 60_000);
+    // The request never carries the relative form itself.
+    expect(request.url()).not.toContain("since=");
+
+    // Free text, normalized.
+    const since = page.getByTestId("filter-since");
+    await since.fill(" 2D ");
+    await since.press("Enter");
+    await expect(page).toHaveURL(/[?&]since=2d/);
+
+    // Garbage is refused, the committed value stays.
+    await since.fill("yesterday");
+    await since.press("Enter");
+    await expect(page.getByTestId("filter-since-error")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]since=2d/);
+
+    // An absolute From replaces the relative window.
+    await page.getByTestId("filter-start-time").fill("2026-01-02T03:04");
+    await expect(page).toHaveURL(/[?&]start_time=/);
+    await expect(page).not.toHaveURL(/[?&]since=/);
+
+    // And a preset replaces the absolute From.
+    await page.getByTestId("filter-since-1w").click();
+    await expect(page).toHaveURL(/[?&]since=1w/);
+    await expect(page).not.toHaveURL(/[?&]start_time=/);
+    await expect(page.getByTestId("filter-start-time")).toHaveValue("");
+
+    await page.getByTestId("filter-clear-all").click();
+    await expect(page).not.toHaveURL(/[?&]since=/);
+  });
+
   test("users list shows last login and last SQL connection", async ({
     authenticatedPage: page,
   }) => {

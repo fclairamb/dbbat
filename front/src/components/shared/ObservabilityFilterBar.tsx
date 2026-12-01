@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { X } from "lucide-react";
+import { normalizeRelativeDuration } from "@/lib/relative-time";
 
 /**
  * The bar only ever needs a uid and a display label from each option list, so
@@ -64,6 +65,13 @@ export type ObservabilityFilters = {
    */
   start_time?: string;
   end_time?: string;
+  /**
+   * `/queries` only: a relative lower bound (`30m`, `1h`, `1d`, `1w`). Kept
+   * relative in the URL so a shared "last hour" link stays the last hour; the
+   * API hook resolves it to `start_time` on every fetch. Exclusive with
+   * `start_time`: setting one clears the other.
+   */
+  since?: string;
 };
 
 /** Radix Select has no empty value, so "no filter" needs a sentinel. */
@@ -234,6 +242,90 @@ function TimeRangeInput({
   );
 }
 
+const RELATIVE_PRESETS = ["1h", "1d", "1w"];
+
+function RelativeRangeInput({
+  value,
+  onSubmit,
+}: {
+  value?: string;
+  onSubmit: (since: string | undefined) => void;
+}) {
+  // Local draft, committed on submit — same reasoning as UidSuffixSearch:
+  // "1" on its way to "1d" must not fire a request. Remounted via `key`
+  // when the committed value changes from outside.
+  const [draft, setDraft] = useState(value ?? "");
+  const [invalid, setInvalid] = useState(false);
+
+  const submit = () => {
+    if (draft.trim() === "") {
+      setInvalid(false);
+      onSubmit(undefined);
+
+      return;
+    }
+
+    const since = normalizeRelativeDuration(draft);
+    if (!since) {
+      setInvalid(true);
+
+      return;
+    }
+
+    setInvalid(false);
+    onSubmit(since);
+  };
+
+  return (
+    <div className="space-y-1">
+      <Label htmlFor="filter-since" className="text-xs text-muted-foreground">
+        Last
+      </Label>
+      <form
+        className="flex items-center gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <Input
+          id="filter-since"
+          data-testid="filter-since"
+          placeholder="1h, 1d, 1w"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          // Blurring an untouched field must not navigate: any filter
+          // change drops the pagination cursor.
+          onBlur={() => {
+            if (draft.trim() !== (value ?? "")) {
+              submit();
+            }
+          }}
+          className="h-9 w-24 font-mono text-sm"
+          aria-invalid={invalid}
+        />
+        {RELATIVE_PRESETS.map((preset) => (
+          <Button
+            key={preset}
+            type="button"
+            size="sm"
+            variant={value === preset ? "default" : "outline"}
+            data-testid={`filter-since-${preset}`}
+            onClick={() => onSubmit(value === preset ? undefined : preset)}
+          >
+            {preset}
+          </Button>
+        ))}
+      </form>
+      {invalid && (
+        <p className="text-xs text-destructive" data-testid="filter-since-error">
+          Use a number and m, h, d or w — e.g. 30m, 1h, 1d, 1w.
+        </p>
+      )}
+    </div>
+  );
+}
+
 const PROVENANCE_OPTIONS = [
   { value: "approved", label: "Approved by a human" },
   { value: "auto", label: "Auto-approved" },
@@ -345,7 +437,8 @@ export function ObservabilityFilterBar({
     Boolean(filters.approval_status) ||
     Boolean(filters.uid_suffix) ||
     Boolean(filters.start_time) ||
-    Boolean(filters.end_time);
+    Boolean(filters.end_time) ||
+    Boolean(filters.since);
 
   const clearAll = () =>
     onChange({
@@ -360,6 +453,7 @@ export function ObservabilityFilterBar({
       uid_suffix: undefined,
       start_time: undefined,
       end_time: undefined,
+      since: undefined,
     });
 
   return (
@@ -457,11 +551,20 @@ export function ObservabilityFilterBar({
 
         {showTimeRange && (
           <>
+            <RelativeRangeInput
+              key={filters.since ?? ""}
+              value={filters.since}
+              onSubmit={(since) =>
+                onChange(since ? { since, start_time: undefined } : { since })
+              }
+            />
             <TimeRangeInput
               id="filter-start-time"
               label="From"
               value={filters.start_time}
-              onValueChange={(start_time) => onChange({ start_time })}
+              onValueChange={(start_time) =>
+                onChange(start_time ? { start_time, since: undefined } : { start_time })
+              }
             />
             <TimeRangeInput
               id="filter-end-time"
