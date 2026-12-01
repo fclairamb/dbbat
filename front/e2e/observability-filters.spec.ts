@@ -140,6 +140,55 @@ test.describe("Observability filters", () => {
     await expect(page).not.toHaveURL(/[?&]approval_status=/);
   });
 
+  test("queries: the time range is a server-side filter and round-trips", async ({
+    authenticatedPage: page,
+  }) => {
+    // Start with a cursor: a time-range change must drop it like any filter.
+    await page.goto(
+      "queries?size=50&before=ffffffff-ffff-7fff-bfff-ffffffffffff",
+    );
+    await page.waitForLoadState("networkidle");
+
+    const from = page.getByTestId("filter-start-time");
+    const to = page.getByTestId("filter-end-time");
+    await expect(from).toBeVisible();
+    await expect(to).toBeVisible();
+
+    // The request must carry the bound: the API filters, not the page.
+    const withStart = page.waitForRequest(
+      (request) =>
+        request.url().includes("/queries") &&
+        request.url().includes("start_time="),
+    );
+    await from.fill("2026-01-02T03:04");
+    await withStart;
+    await expect(page).toHaveURL(/[?&]start_time=/);
+    await expect(page).not.toHaveURL(/[?&]before=/);
+
+    const withEnd = page.waitForRequest(
+      (request) =>
+        request.url().includes("/queries") &&
+        request.url().includes("end_time="),
+    );
+    await to.fill("2026-01-02T05:06");
+    await withEnd;
+    await expect(page).toHaveURL(/[?&]end_time=/);
+
+    // The end bound covers its whole minute (the API bound is inclusive).
+    const endTime = new URL(page.url()).searchParams.get("end_time");
+    expect(endTime).toMatch(/:59\.999Z$/);
+
+    // Reload: the local values come back as typed.
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await expect(from).toHaveValue("2026-01-02T03:04");
+    await expect(to).toHaveValue("2026-01-02T05:06");
+
+    await page.getByTestId("filter-clear-all").click();
+    await expect(page).not.toHaveURL(/[?&]start_time=/);
+    await expect(page).not.toHaveURL(/[?&]end_time=/);
+  });
+
   test("users list shows last login and last SQL connection", async ({
     authenticatedPage: page,
   }) => {

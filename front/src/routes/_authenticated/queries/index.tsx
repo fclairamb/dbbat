@@ -53,6 +53,8 @@ export const Route = createFileRoute("/_authenticated/queries/")({
     grant_uid: asString(search.grant_uid),
     grant_provenance: asString(search.grant_provenance),
     approval_status: asString(search.approval_status),
+    start_time: asString(search.start_time),
+    end_time: asString(search.end_time),
     ...parseSortSearch(search, SORT_KEYS),
     offset: Number(search.offset) > 0 ? Number(search.offset) : undefined,
   }),
@@ -79,6 +81,8 @@ function QueriesPage() {
     grant_uid: search.grant_uid,
     grant_provenance: search.grant_provenance,
     approval_status: search.approval_status,
+    start_time: search.start_time,
+    end_time: search.end_time,
   });
   const { data: users } = useUsers();
   const { data: databases } = useDatabases();
@@ -187,6 +191,7 @@ function QueriesPage() {
         serverGroups={serverGroups}
         grantDefinitions={grantDefinitions}
         showApprovalStatus
+        showTimeRange
       />
 
       <DataTable

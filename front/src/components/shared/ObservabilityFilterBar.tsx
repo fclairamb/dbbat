@@ -57,6 +57,13 @@ export type ObservabilityFilters = {
    * DBA pastes it straight from there to jump to this connection.
    */
   uid_suffix?: string;
+  /**
+   * `/queries` only: the `executed_at` window, both ends inclusive. RFC 3339
+   * in UTC (what the API parses); the bar shows them in the browser's local
+   * time.
+   */
+  start_time?: string;
+  end_time?: string;
 };
 
 /** Radix Select has no empty value, so "no filter" needs a sentinel. */
@@ -155,6 +162,78 @@ function UidSuffixSearch({
   );
 }
 
+/**
+ * RFC 3339 (the URL and the API) to the `YYYY-MM-DDTHH:mm` a
+ * `datetime-local` input takes, in the browser's local time zone. An
+ * unparsable URL value shows as empty rather than throwing.
+ */
+function toLocalInputValue(iso?: string): string {
+  if (!iso) {
+    return "";
+  }
+
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * The reverse of toLocalInputValue. `end` widens the minute to its last
+ * millisecond: the input has minute precision and the API bound is
+ * inclusive, so "to 12:00" must keep a statement run at 12:00:30.
+ */
+function fromLocalInputValue(value: string, end = false): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return undefined;
+  }
+
+  if (end) {
+    date.setSeconds(59, 999);
+  }
+
+  return date.toISOString();
+}
+
+function TimeRangeInput({
+  id,
+  label,
+  value,
+  end = false,
+  onValueChange,
+}: {
+  id: string;
+  label: string;
+  value?: string;
+  end?: boolean;
+  onValueChange: (next: string | undefined) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id} className="text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <Input
+        id={id}
+        data-testid={id}
+        type="datetime-local"
+        className="h-9 w-[200px]"
+        value={toLocalInputValue(value)}
+        onChange={(e) => onValueChange(fromLocalInputValue(e.target.value, end))}
+      />
+    </div>
+  );
+}
+
 const PROVENANCE_OPTIONS = [
   { value: "approved", label: "Approved by a human" },
   { value: "auto", label: "Auto-approved" },
@@ -234,6 +313,7 @@ export function ObservabilityFilterBar({
   showApprovalStatus = false,
   showActive = false,
   showUidSuffix = false,
+  showTimeRange = false,
 }: {
   filters: ObservabilityFilters;
   /** Applies a partial change. The route merges it and resets the cursor. */
@@ -247,6 +327,8 @@ export function ObservabilityFilterBar({
   showActive?: boolean;
   /** `/connections` only: a statement has no uid of its own to search by. */
   showUidSuffix?: boolean;
+  /** `/queries` only: the connections listing has no time filter in the API. */
+  showTimeRange?: boolean;
 }) {
   const provenance = filters.grant_provenance
     ? filters.grant_provenance.split(",").filter(Boolean)
@@ -261,7 +343,9 @@ export function ObservabilityFilterBar({
     Boolean(filters.grant_uid) ||
     provenance.length > 0 ||
     Boolean(filters.approval_status) ||
-    Boolean(filters.uid_suffix);
+    Boolean(filters.uid_suffix) ||
+    Boolean(filters.start_time) ||
+    Boolean(filters.end_time);
 
   const clearAll = () =>
     onChange({
@@ -274,6 +358,8 @@ export function ObservabilityFilterBar({
       grant_provenance: undefined,
       approval_status: undefined,
       uid_suffix: undefined,
+      start_time: undefined,
+      end_time: undefined,
     });
 
   return (
@@ -368,6 +454,24 @@ export function ObservabilityFilterBar({
             testId="filter-grant-provenance"
           />
         </div>
+
+        {showTimeRange && (
+          <>
+            <TimeRangeInput
+              id="filter-start-time"
+              label="From"
+              value={filters.start_time}
+              onValueChange={(start_time) => onChange({ start_time })}
+            />
+            <TimeRangeInput
+              id="filter-end-time"
+              label="To"
+              value={filters.end_time}
+              end
+              onValueChange={(end_time) => onChange({ end_time })}
+            />
+          </>
+        )}
 
         {/* Lives here rather than beside the page title because it is a
             server-side filter exactly like the selects next to it — the page
