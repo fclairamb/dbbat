@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -498,16 +499,28 @@ func TestIntegration_Mongosh_ReadOnly(t *testing.T) {
 	_, port, err := net.SplitHostPort(f.proxyAddr)
 	require.NoError(t, err)
 
-	uri := fmt.Sprintf("mongodb://%s:%s@host.docker.internal:%s/%s?authMechanism=PLAIN&authSource=%s&tls=true&tlsAllowInvalidCertificates=true&directConnection=true",
-		fixtureUser, fixturePass, port, testDBName, testDBName)
+	// The proxy listens on 127.0.0.1 only. On Linux (CI) the container shares
+	// the host network to reach it; host.docker.internal resolves to the bridge
+	// gateway there, where nothing listens. Docker Desktop (macOS) forwards
+	// host.docker.internal to the host loopback.
+	host := "host.docker.internal"
+	netArgs := []string{"--add-host=host.docker.internal:host-gateway"}
+	if runtime.GOOS == "linux" {
+		host = "127.0.0.1"
+		netArgs = []string{"--network=host"}
+	}
+
+	uri := fmt.Sprintf("mongodb://%s:%s@%s/%s?authMechanism=PLAIN&authSource=%s&tls=true&tlsAllowInvalidCertificates=true&directConnection=true",
+		fixtureUser, fixturePass, net.JoinHostPort(host, port), testDBName, testDBName)
 
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	//nolint:gosec // fixed arguments, test-only credentials
-	cmd := exec.CommandContext(tctx, "docker", "run", "--rm",
-		"--add-host=host.docker.internal:host-gateway", mongoImage(),
+	args := append([]string{"run", "--rm"}, netArgs...)
+	args = append(args, mongoImage(),
 		"mongosh", uri, "--quiet", "--eval", "print('VERSION=' + db.version()); db.runCommand({ping: 1})")
+	cmd := exec.CommandContext(tctx, "docker", args...)
 	out, err := cmd.CombinedOutput()
 	t.Logf("mongosh output:\n%s", out)
 	require.NoError(t, err)
