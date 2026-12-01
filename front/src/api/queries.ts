@@ -1258,6 +1258,8 @@ export function useQueries(
      * every refetch moves the window forward. Wins over `start_time`.
      */
     since?: string;
+    /** Case-insensitive, literal substring of the statement's SQL text. */
+    q?: string;
     before?: string;
     limit?: number;
     offset?: number;

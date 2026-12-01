@@ -7535,6 +7535,14 @@ export interface operations {
                  *     pattern carry no status and are excluded by any value here.
                  */
                 approval_status?: "pending" | "approved" | "denied" | "abandoned";
+                /**
+                 * @description Only statements whose SQL text contains this text, case-insensitively.
+                 *     It is matched literally (`%`, `_` and `\` are not wildcards), trimmed,
+                 *     and AND-ed with the other filters; empty means no filter. Composes
+                 *     with `sort`, `order`, `offset` and `before`. More than 500
+                 *     characters is refused with 400.
+                 */
+                q?: string;
                 /** @description Filter by start time (RFC3339 format) */
                 start_time?: string;
                 /** @description Filter by end time (RFC3339 format) */

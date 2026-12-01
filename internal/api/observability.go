@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -501,6 +502,25 @@ func parseApprovalStatusQuery(c *gin.Context, out **string) bool {
 	return false
 }
 
+// maxQueryTextFilterLen caps the q search text of GET /queries, in characters.
+const maxQueryTextFilterLen = 500
+
+// parseQueryTextFilter reads the q search text of GET /queries: trimmed, empty
+// meaning no filter, 400 above maxQueryTextFilterLen characters.
+func parseQueryTextFilter(c *gin.Context, out *string) bool {
+	text := strings.TrimSpace(c.Query("q"))
+	if utf8.RuneCountInString(text) > maxQueryTextFilterLen {
+		writeError(c, http.StatusBadRequest, ErrCodeValidationError,
+			fmt.Sprintf("invalid q: must be at most %d characters", maxQueryTextFilterLen))
+
+		return false
+	}
+
+	*out = text
+
+	return true
+}
+
 // handleListQueries lists queries with optional filters.
 //
 // Every session-scoped filter means here exactly what it means on
@@ -540,6 +560,10 @@ func (s *Server) handleListQueries(c *gin.Context) {
 	}
 
 	if !parseApprovalStatusQuery(c, &filter.ApprovalStatus) {
+		return
+	}
+
+	if !parseQueryTextFilter(c, &filter.Text) {
 		return
 	}
 

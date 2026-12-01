@@ -847,6 +847,12 @@ type QueryFilter struct {
 	Limit        int
 	Offset       int
 
+	// Text narrows to statements whose sql_text contains it, case-insensitively.
+	// It is matched literally: %, _ and \ in it are not wildcards. Empty means
+	// no filter. Unanchored, so it scans sql_text: combine it with a narrower
+	// filter on a large store.
+	Text string
+
 	// Sort is one of the QuerySort* keys ("" means the default, newest first
 	// by uid) and Order one of SortAsc/SortDesc ("" means descending).
 	Sort  string

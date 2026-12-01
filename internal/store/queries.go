@@ -917,6 +917,10 @@ func (s *Store) buildListQueriesQuery(
 		q = q.Where("q.approval_status = ?", *filter.ApprovalStatus)
 	}
 
+	if filter.Text != "" {
+		q = q.Where(`q.sql_text ILIKE '%' || ? || '%' ESCAPE '\'`, escapeLikePattern(filter.Text))
+	}
+
 	if filter.StartTime != nil {
 		q = q.Where("q.executed_at >= ?", *filter.StartTime)
 	}
@@ -940,6 +944,15 @@ func (s *Store) buildListQueriesQuery(
 	}
 
 	return q, nil
+}
+
+// likePatternEscaper makes LIKE's metacharacters literal under ESCAPE '\'.
+var likePatternEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLikePattern escapes s so that a LIKE/ILIKE pattern built from it,
+// with ESCAPE '\', matches it literally.
+func escapeLikePattern(s string) string {
+	return likePatternEscaper.Replace(s)
 }
 
 // GetQueryWithRows retrieves a query with its result rows
