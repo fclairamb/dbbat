@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.35.0](https://github.com/fclairamb/dbbat/compare/v0.34.4...v0.35.0) (2026-12-01)
+
+
+### Features
+
+* **ui:** filter the query list by time range, requested by [@BlackTor-tor](https://github.com/BlackTor-tor) ([#559](https://github.com/fclairamb/dbbat/issues/559)) ([f12975f](https://github.com/fclairamb/dbbat/commit/f12975fba0fa926271804338f5a93a690cdb5ab7))
+
+
+### Bug Fixes
+
+* **proxy:** PostgreSQL and SQL Server comments are lexed per dialect, so query controls see every statement ([#553](https://github.com/fclairamb/dbbat/issues/553)) ([367c882](https://github.com/fclairamb/dbbat/commit/367c882031fe969d35ef98a715c38495898639a6))
+* **mssql:** bound the PRELOGIN option table before copying its blobs ([#551](https://github.com/fclairamb/dbbat/issues/551)) ([52ea54f](https://github.com/fclairamb/dbbat/commit/52ea54f87621cc6b609c376bbe45c99f10e2e1dd))
+* **oracle:** an exec statement the fallback scans read short is treated as partial ([#552](https://github.com/fclairamb/dbbat/issues/552)) ([dbf1355](https://github.com/fclairamb/dbbat/commit/dbf1355a6b056a5fd8261e51a6ec9e90e7500611))
+* **ui:** a failed detail fetch shows a retryable error instead of "not found" ([#554](https://github.com/fclairamb/dbbat/issues/554)) ([7320fcc](https://github.com/fclairamb/dbbat/commit/7320fcc4d2184f9b10d9fd86862ff2786c7e0a7b))
+* **deps:** update github.com/modelcontextprotocol/go-sdk to v1.9.0 ([#557](https://github.com/fclairamb/dbbat/issues/557)) ([f011dd4](https://github.com/fclairamb/dbbat/commit/f011dd431b25d141889719f3995fd15331337dc5))
+
 ## [0.34.4](https://github.com/fclairamb/dbbat/compare/v0.34.3...v0.34.4) (2026-11-30)
 
 
