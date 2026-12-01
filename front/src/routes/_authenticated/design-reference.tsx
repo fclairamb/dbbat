@@ -909,12 +909,17 @@ if (isLoading) return <PageLoader />;           // a whole page
       <Rule title="Not found, not allowed">
         <p>
           A uid that resolves to nothing renders <C>EntityNotFound</C> (it
-          names the record and links back to the list). A page the role cannot
+          names the record and links back to the list). A fetch that failed
+          (429, 500, network) is not "not found": it renders{" "}
+          <C>LoadError</C> with the error message, a Retry button and the same
+          link back. Only a 404 (or a list that loaded without the record)
+          means the record is absent. A page the role cannot
           see renders <C>AccessDenied</C> with the role it needs. Neither
           redirects.
         </p>
         <CodeSnippet
           code={`if (!canUpdate) return <AccessDenied requiredRole="admin" />;
+if (error) return <LoadError what="user" error={error} onRetry={() => void refetch()} backTo="/users" backLabel="Back to users" />;
 if (!user) return <EntityNotFound what="User" backTo="/users" backLabel="Back to users" />;`}
         />
       </Rule>

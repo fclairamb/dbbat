@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useDatabases, useTunnelServers } from "@/api";
 import { DetailHeader } from "@/components/shared/DetailHeader";
-import { EntityNotFound } from "@/components/shared/FormPage";
+import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader } from "@/components/shared/LoadingSpinner";
 import {
   EditDatabaseForm,
@@ -31,7 +31,12 @@ function ServerPage() {
   const { uid } = Route.useParams();
   const { user } = useAuth();
   const canUpdate = canUpdateDatabase(user?.roles);
-  const { data: databases, isLoading } = useDatabases();
+  const {
+    data: databases,
+    isLoading,
+    error: loadError,
+    refetch,
+  } = useDatabases();
   const { data: tunnelServers, isLoading: tunnelsLoading } = useTunnelServers(
     canCreateDatabase(user?.roles),
   );
@@ -44,6 +49,16 @@ function ServerPage() {
   }, [ready, hash]);
 
   if (!ready) return <PageLoader />;
+  if (loadError)
+    return (
+      <LoadError
+        what="server"
+        error={loadError}
+        onRetry={() => void refetch()}
+        backTo="/servers"
+        backLabel="Back to servers"
+      />
+    );
 
   // Each section saves on its own and stays on the page, so the unsaved edits
   // of the other sections are still there.
