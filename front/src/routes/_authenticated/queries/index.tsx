@@ -40,6 +40,15 @@ type QuerySearch = ObservabilityFilters & SortState & {
 const asString = (value: unknown) =>
   typeof value === "string" && value !== "" ? value : undefined;
 
+/**
+ * The `q` search text, trimmed. The router JSON-parses search values, so a
+ * hand-typed `?q=42` or `?q=true` arrives as a number or a boolean.
+ */
+const searchText = (value: unknown) =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+    ? asString(String(value).trim())
+    : undefined;
+
 export const Route = createFileRoute("/_authenticated/queries/")({
   // Filters ride in the URL alongside `connection_id`, `before` and `size`, so
   // a filtered view is shareable and the back button works.
@@ -56,6 +65,7 @@ export const Route = createFileRoute("/_authenticated/queries/")({
     approval_status: asString(search.approval_status),
     start_time: asString(search.start_time),
     end_time: asString(search.end_time),
+    q: searchText(search.q),
     since:
       typeof search.since === "string"
         ? (normalizeRelativeDuration(search.since) ?? undefined)
@@ -89,6 +99,7 @@ function QueriesPage() {
     start_time: search.start_time,
     end_time: search.end_time,
     since: search.since,
+    q: search.q,
   });
   const { data: users } = useUsers();
   const { data: databases } = useDatabases();
@@ -198,6 +209,7 @@ function QueriesPage() {
         grantDefinitions={grantDefinitions}
         showApprovalStatus
         showTimeRange
+        showTextSearch
       />
 
       <DataTable

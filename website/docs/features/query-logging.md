@@ -66,6 +66,11 @@ curl -H "Authorization: Bearer $DBBAT_API_KEY" \
 # By connection
 curl -H "Authorization: Bearer $DBBAT_API_KEY" \
   "http://localhost:4200/api/v1/queries?connection_id=$CONN_UID"
+
+# By statement content (case-insensitive substring; % and _ match literally),
+# slowest first
+curl -H "Authorization: Bearer $DBBAT_API_KEY" \
+  "http://localhost:4200/api/v1/queries?q=FROM%20orders&sort=duration_ms&order=desc"
 ```
 
 ## Query Details

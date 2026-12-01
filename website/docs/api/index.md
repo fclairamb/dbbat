@@ -911,6 +911,7 @@ Returns a list of executed queries. **Requires admin or viewer role.**
 | `connection_id` | Filter by connection UID |
 | `user_id` | Filter by user UID |
 | `database_id` | Filter by database UID |
+| `q` | Only statements whose SQL text contains this text (case-insensitive, matched literally, at most 500 characters) |
 | `start_time` | Filter by start time (RFC3339 format) |
 | `end_time` | Filter by end time (RFC3339 format) |
 | `limit` | Maximum results (default: 100, max: 1000) |

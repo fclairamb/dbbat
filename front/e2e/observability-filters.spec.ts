@@ -241,6 +241,52 @@ test.describe("Observability filters", () => {
     await expect(page).not.toHaveURL(/[?&]since=/);
   });
 
+  test("queries: the statement search is a server-side filter and round-trips", async ({
+    authenticatedPage: page,
+  }) => {
+    // Start with a cursor: a search change must drop it like any filter.
+    await page.goto(
+      "queries?size=50&before=ffffffff-ffff-7fff-bfff-ffffffffffff",
+    );
+    await page.waitForLoadState("networkidle");
+
+    const search = page.getByTestId("queries-search-input");
+    await expect(search).toBeVisible();
+
+    // Text no statement contains: the API filters, so the list empties.
+    const needle = `no_such_statement_${Date.now()}`;
+    const searched = page.waitForResponse(
+      (response) =>
+        response.url().includes("/queries") &&
+        new URL(response.url()).searchParams.get("q") === needle,
+    );
+    await search.fill(`  ${needle}  `);
+    const response = await searched;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).queries).toEqual([]);
+
+    await expect(page).toHaveURL(new RegExp(`[?&]q=${needle}`));
+    await expect(page).not.toHaveURL(/[?&]before=/);
+    await expect(page.locator("tbody tr td a")).toHaveCount(0);
+    await expect(page.getByText("No queries recorded")).toBeVisible();
+
+    // Reload: the box comes back with the committed text.
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await expect(search).toHaveValue(needle);
+
+    // Clearing the box drops the parameter.
+    await search.fill("");
+    await expect(page).not.toHaveURL(/[?&]q=/);
+
+    // And so does "Clear filters", which empties the box too.
+    await search.fill("select");
+    await expect(page).toHaveURL(/[?&]q=select/);
+    await page.getByTestId("filter-clear-all").click();
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(search).toHaveValue("");
+  });
+
   test("users list shows last login and last SQL connection", async ({
     authenticatedPage: page,
   }) => {

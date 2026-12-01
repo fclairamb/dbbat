@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -72,7 +72,18 @@ export type ObservabilityFilters = {
    * `start_time`: setting one clears the other.
    */
   since?: string;
+  /**
+   * `/queries` only: a case-insensitive substring of the statement's SQL
+   * text, matched literally by the API (`%` and `_` are not wildcards).
+   */
+  q?: string;
 };
+
+/** The API refuses a longer `q` with 400. */
+const MAX_QUERY_TEXT_LENGTH = 500;
+
+/** How long typing must pause before the search text reaches the URL. */
+const TEXT_SEARCH_DEBOUNCE_MS = 300;
 
 /** Radix Select has no empty value, so "no filter" needs a sentinel. */
 const ANY = "__any__";
@@ -242,6 +253,67 @@ function TimeRangeInput({
   );
 }
 
+function TextSearchInput({
+  value,
+  onSubmit,
+}: {
+  value?: string;
+  onSubmit: (q: string | undefined) => void;
+}) {
+  // Local draft, committed after a pause in typing rather than per keystroke.
+  // Unlike the other drafts of this bar it is not remounted via `key` when the
+  // committed value changes: committing *is* such a change here, and a remount
+  // would drop the focus mid-typing. An outside change (back/forward, a shared
+  // link, "Clear filters") is picked up during render instead.
+  const [draft, setDraft] = useState(value ?? "");
+  const [committed, setCommitted] = useState(value);
+  if (committed !== value) {
+    setCommitted(value);
+    if (draft.trim() !== (value ?? "")) {
+      setDraft(value ?? "");
+    }
+  }
+
+  // The parent hands a new callback on every render (an auto-refresh is
+  // one): a ref keeps it from restarting the debounce timer.
+  const onSubmitRef = useRef(onSubmit);
+  useEffect(() => {
+    onSubmitRef.current = onSubmit;
+  }, [onSubmit]);
+
+  useEffect(() => {
+    const next = draft.trim();
+    if (next === (value ?? "")) {
+      return;
+    }
+
+    const timer = setTimeout(
+      () => onSubmitRef.current(next === "" ? undefined : next),
+      TEXT_SEARCH_DEBOUNCE_MS,
+    );
+
+    return () => clearTimeout(timer);
+  }, [draft, value]);
+
+  return (
+    <div className="space-y-1">
+      <Label htmlFor="queries-search-input" className="text-xs text-muted-foreground">
+        Statement contains
+      </Label>
+      <Input
+        id="queries-search-input"
+        data-testid="queries-search-input"
+        type="search"
+        placeholder="e.g. FROM users"
+        value={draft}
+        maxLength={MAX_QUERY_TEXT_LENGTH}
+        onChange={(e) => setDraft(e.target.value)}
+        className="h-9 w-64 font-mono text-sm"
+      />
+    </div>
+  );
+}
+
 const RELATIVE_PRESETS = ["1h", "1d", "1w"];
 
 function RelativeRangeInput({
@@ -406,6 +478,7 @@ export function ObservabilityFilterBar({
   showActive = false,
   showUidSuffix = false,
   showTimeRange = false,
+  showTextSearch = false,
 }: {
   filters: ObservabilityFilters;
   /** Applies a partial change. The route merges it and resets the cursor. */
@@ -421,6 +494,8 @@ export function ObservabilityFilterBar({
   showUidSuffix?: boolean;
   /** `/queries` only: the connections listing has no time filter in the API. */
   showTimeRange?: boolean;
+  /** `/queries` only: search the statements' SQL text. */
+  showTextSearch?: boolean;
 }) {
   const provenance = filters.grant_provenance
     ? filters.grant_provenance.split(",").filter(Boolean)
@@ -438,7 +513,8 @@ export function ObservabilityFilterBar({
     Boolean(filters.uid_suffix) ||
     Boolean(filters.start_time) ||
     Boolean(filters.end_time) ||
-    Boolean(filters.since);
+    Boolean(filters.since) ||
+    Boolean(filters.q);
 
   const clearAll = () =>
     onChange({
@@ -454,6 +530,7 @@ export function ObservabilityFilterBar({
       start_time: undefined,
       end_time: undefined,
       since: undefined,
+      q: undefined,
     });
 
   return (
@@ -462,6 +539,10 @@ export function ObservabilityFilterBar({
       data-testid="observability-filters"
     >
       <div className="flex flex-wrap items-end gap-4">
+        {showTextSearch && (
+          <TextSearchInput value={filters.q} onSubmit={(q) => onChange({ q })} />
+        )}
+
         <FilterSelect
           id="filter-user"
           label="User"

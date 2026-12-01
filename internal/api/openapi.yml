@@ -3323,6 +3323,17 @@ paths:
           schema:
             type: string
             enum: [pending, approved, denied, abandoned]
+        - name: q
+          in: query
+          description: |
+            Only statements whose SQL text contains this text, case-insensitively.
+            It is matched literally (`%`, `_` and `\` are not wildcards), trimmed,
+            and AND-ed with the other filters; empty means no filter. Composes
+            with `sort`, `order`, `offset` and `before`. More than 500
+            characters is refused with 400.
+          schema:
+            type: string
+            maxLength: 500
         - name: start_time
           in: query
           description: Filter by start time (RFC3339 format)
