@@ -5,7 +5,7 @@
 
 ### Features
 
-* **api:** filter the queries list by statement content (?q=) ([#561](https://github.com/fclairamb/dbbat/issues/561)) ([788651a](https://github.com/fclairamb/dbbat/commit/788651a05685149c69635b99766a2fee7ef9607b))
+* **api:** search the queries list by SQL statement content with the new `?q=` parameter ([#561](https://github.com/fclairamb/dbbat/issues/561)) ([788651a](https://github.com/fclairamb/dbbat/commit/788651a05685149c69635b99766a2fee7ef9607b))
 
 ## [0.35.0](https://github.com/fclairamb/dbbat/compare/v0.34.4...v0.35.0) (2026-12-01)
 
