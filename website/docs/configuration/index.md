@@ -689,10 +689,11 @@ decision left to make, only something to know happened.
 | `DBB_SLACK_NOTIFY_SQL` | Include the (truncated, 200-character) statement text that was running when dbbat acted. Default `true` — mirrors `DBB_APPROVAL_SLACK_SQL` for approval-hold escalations, since Slack is a lower trust boundary than the DBBat UI. |
 
 A client stuck in a reconnect loop that trips the same limit over and over
-would otherwise flood the channel with identical messages. DBBat coalesces:
-the first termination for a given (user, database, reason) posts immediately,
-and any further one within a 10-minute window is folded into a single
-follow-up ("+7 more in the last 10 min") posted once the window closes.
+would otherwise flood the channel with identical messages. DBBat threads
+them: the first termination for a given (user, database, reason) posts a
+top-level message, and any further one within 10 minutes of the previous one
+is posted in full as a reply in that message's thread. The channel shows one
+alert per runaway; the thread keeps every occurrence.
 
 #### Byte soft limit (optional)
 

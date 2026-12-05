@@ -12,11 +12,13 @@ import (
 	"github.com/fclairamb/dbbat/internal/store"
 )
 
-// terminationCoalesceWindow is how long repeated terminations for the same
-// (user, database, reason) are folded into one follow-up message instead of
-// flooding the channel — see NotifyTermination. A runaway client reconnecting
-// in a loop and timing out every time is the case this exists for.
-const terminationCoalesceWindow = 10 * time.Minute
+// terminationThreadWindow is how long a termination keeps its Slack thread
+// open for repeats of the same (user, database, reason): any repeat landing
+// within this window of the previous one is posted as a reply in the first
+// message's thread instead of a new top-level message. The window slides with
+// each repeat, so a runaway client reconnecting in a loop and timing out every
+// time stays in one thread for as long as it keeps going.
+const terminationThreadWindow = 10 * time.Minute
 
 // TerminationSQLHeadLength bounds the statement text copied into a
 // termination Slack message — shorter than approval's MaxSlackSQLLength
@@ -24,30 +26,34 @@ const terminationCoalesceWindow = 10 * time.Minute
 // statement an approver needs to decide on.
 const TerminationSQLHeadLength = 200
 
-// terminationCoalesceKey groups repeated terminations that would otherwise
-// each post their own message: the same user hitting the same limit on the
-// same database, over and over.
-type terminationCoalesceKey struct {
+// terminationThreadKey groups repeated terminations that would otherwise
+// each post their own top-level message: the same user hitting the same limit
+// on the same database, over and over.
+type terminationThreadKey struct {
 	userUID     uuid.UUID
 	databaseUID uuid.UUID
 	reason      string
 }
 
-// terminationCoalesce is the in-memory state for one open coalescing window:
-// how many terminations landed after the first (which already posted), and
-// the timer that closes the window and posts the follow-up. Per-replica —
-// like ApprovalEscalator, that is an accepted trade for a signal this cheap.
-type terminationCoalesce struct {
-	timer   *time.Timer
-	extra   int
+// terminationThread is the in-memory state for one open thread: the root
+// message repeats reply under, and when the last termination landed (the
+// window slides from there). Per-replica — like ApprovalEscalator, that is an
+// accepted trade for a signal this cheap.
+type terminationThread struct {
+	// ready is closed once the root post has returned; channel and ts are
+	// only read after that. A repeat arriving while chat.postMessage is still
+	// on the wire waits on it so it can reply in the thread.
+	ready   chan struct{}
 	channel string
+	ts      string // empty when the root post failed
+	lastAt  time.Time
 }
 
 // NotifyTermination posts a Slack message for a dbbat-initiated termination.
-// The first termination for a given (user, database, reason) posts
-// immediately; every further one within the coalescing window is counted and
-// folded into a single follow-up ("+N more in the last 10 min") posted when
-// the window closes, rather than flooding the channel.
+// The first termination for a given (user, database, reason) posts a
+// top-level message; every further one within the window of the previous one
+// is posted in full as a reply in that message's thread, so the channel shows
+// one alert per runaway and the thread keeps every occurrence.
 //
 // Best-effort like NotifyGrantRequest: errors are logged and swallowed. The
 // caller (Store.notifyTermination) already runs this from its own detached,
@@ -68,7 +74,7 @@ func (n *SlackNotifier) NotifyTermination(ctx context.Context, ev store.Terminat
 		return
 	}
 
-	key := terminationCoalesceKey{reason: ev.Reason}
+	key := terminationThreadKey{reason: ev.Reason}
 	if ev.User != nil {
 		key.userUID = ev.User.UID
 	}
@@ -77,64 +83,76 @@ func (n *SlackNotifier) NotifyTermination(ctx context.Context, ev store.Terminat
 		key.databaseUID = ev.Database.UID
 	}
 
-	n.terminationMu.Lock()
-
-	if pending, exists := n.terminationPending[key]; exists {
-		pending.extra++
-		n.terminationMu.Unlock()
-
-		return
-	}
-
-	// Claimed before the post goes out (and before we hold the lock again):
-	// a termination arriving while chat.postMessage is on the wire must land
-	// as a coalesced "+1", not a second top-level post.
-	n.terminationPending[key] = &terminationCoalesce{channel: channel}
-	n.terminationMu.Unlock()
-
 	blocks := buildTerminationBlocks(ev, n.publicURL, n.terminationSQL)
 
-	if _, _, err := n.client.PostMessageContext(ctx, channel, slack.MsgOptionBlocks(blocks...)); err != nil {
-		n.log.WarnContext(ctx, "slack termination post failed", slog.Any("error", err))
-	}
+	thread, isRoot := n.claimTerminationThread(key)
 
-	window := n.terminationWindow
-	if window <= 0 {
-		window = terminationCoalesceWindow
-	}
+	if isRoot {
+		postedChannel, ts, err := n.client.PostMessageContext(ctx, channel, slack.MsgOptionBlocks(blocks...))
+		if err != nil {
+			n.log.WarnContext(ctx, "slack termination post failed", slog.Any("error", err))
+		}
 
-	timer := time.AfterFunc(window, func() {
-		n.flushTerminationCoalesce(context.WithoutCancel(ctx), key)
-	})
+		n.terminationMu.Lock()
+		thread.channel, thread.ts = postedChannel, ts
+		n.terminationMu.Unlock()
+		close(thread.ready)
 
-	n.terminationMu.Lock()
-	if pending, exists := n.terminationPending[key]; exists {
-		pending.timer = timer
-	} else {
-		// Flushed already somehow (should not happen: only the timer above
-		// deletes the entry) — don't leak the timer.
-		timer.Stop()
-	}
-	n.terminationMu.Unlock()
-}
-
-// flushTerminationCoalesce closes one coalescing window: if anything landed
-// after the first post, it posts the "+N more" follow-up.
-func (n *SlackNotifier) flushTerminationCoalesce(ctx context.Context, key terminationCoalesceKey) {
-	n.terminationMu.Lock()
-	pending, exists := n.terminationPending[key]
-	delete(n.terminationPending, key)
-	n.terminationMu.Unlock()
-
-	if !exists || pending.extra == 0 {
 		return
 	}
 
-	text := fmt.Sprintf("+%d more in the last %s", pending.extra, terminationCoalesceWindow)
-
-	if _, _, err := n.client.PostMessageContext(ctx, pending.channel, slack.MsgOptionText(text, false)); err != nil {
-		n.log.WarnContext(ctx, "slack termination coalesce post failed", slog.Any("error", err))
+	select {
+	case <-thread.ready:
+	case <-ctx.Done():
+		return
 	}
+
+	n.terminationMu.Lock()
+	threadChannel, threadTS := thread.channel, thread.ts
+	n.terminationMu.Unlock()
+
+	opts := []slack.MsgOption{slack.MsgOptionBlocks(blocks...)}
+	if threadTS != "" {
+		channel = threadChannel
+		opts = append(opts, slack.MsgOptionTS(threadTS))
+	}
+
+	if _, _, err := n.client.PostMessageContext(ctx, channel, opts...); err != nil {
+		n.log.WarnContext(ctx, "slack termination thread reply failed", slog.Any("error", err))
+	}
+}
+
+// claimTerminationThread returns the open thread for key, sliding its window,
+// or opens a new one and reports that the caller must post its root. Threads
+// whose window has closed are dropped on the way, so the map only ever holds
+// the keys that terminated recently.
+func (n *SlackNotifier) claimTerminationThread(key terminationThreadKey) (*terminationThread, bool) {
+	window := n.terminationWindow
+	if window <= 0 {
+		window = terminationThreadWindow
+	}
+
+	now := time.Now()
+
+	n.terminationMu.Lock()
+	defer n.terminationMu.Unlock()
+
+	for k, th := range n.terminationThreads {
+		if now.Sub(th.lastAt) > window {
+			delete(n.terminationThreads, k)
+		}
+	}
+
+	if th, exists := n.terminationThreads[key]; exists {
+		th.lastAt = now
+
+		return th, false
+	}
+
+	th := &terminationThread{ready: make(chan struct{}), lastAt: now}
+	n.terminationThreads[key] = th
+
+	return th, true
 }
 
 // buildTerminationBlocks renders the Block Kit message for one termination.

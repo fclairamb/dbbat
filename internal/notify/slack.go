@@ -142,14 +142,14 @@ type SlackNotifier struct {
 	// terminationSQL gates whether NotifyTermination copies statement text
 	// into Slack — see config.SlackNotifyConfig.SQL.
 	terminationSQL bool
-	// terminationWindow is the coalescing window NotifyTermination folds
-	// repeats into — see terminationCoalesceWindow. A field rather than the
+	// terminationWindow is how long NotifyTermination keeps a thread open
+	// for repeats — see terminationThreadWindow. A field rather than the
 	// constant directly so a test can shrink it instead of waiting out a real
 	// 10 minutes.
 	terminationWindow time.Duration
 
 	terminationMu      sync.Mutex
-	terminationPending map[terminationCoalesceKey]*terminationCoalesce
+	terminationThreads map[terminationThreadKey]*terminationThread
 }
 
 // NewSlackNotifier returns a configured notifier or nil when the feature is
@@ -207,8 +207,8 @@ func NewSlackNotifier(cfg config.SlackNotifyConfig, publicURL string, persister 
 		log:           log,
 
 		terminationSQL:     cfg.SQL,
-		terminationWindow:  terminationCoalesceWindow,
-		terminationPending: make(map[terminationCoalesceKey]*terminationCoalesce),
+		terminationWindow:  terminationThreadWindow,
+		terminationThreads: make(map[terminationThreadKey]*terminationThread),
 	}, nil
 }
 
