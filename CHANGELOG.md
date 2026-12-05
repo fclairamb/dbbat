@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.1](https://github.com/fclairamb/dbbat/compare/v0.36.0...v0.36.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/coreos/go-oidc/v3 to v3.22.0 ([#566](https://github.com/fclairamb/dbbat/issues/566)) ([e873712](https://github.com/fclairamb/dbbat/commit/e873712531bf46c7a302a4e3412cb800574437e1))
+* **deps:** update module github.com/go-mysql-org/go-mysql to v1.17.0 ([#562](https://github.com/fclairamb/dbbat/issues/562)) ([cb82219](https://github.com/fclairamb/dbbat/commit/cb822193fc4d8754a91a2027cd0488020b805f82))
+* **deps:** update module gocloud.dev to v0.50.0 ([#567](https://github.com/fclairamb/dbbat/issues/567)) ([e1caf3c](https://github.com/fclairamb/dbbat/commit/e1caf3c1329dd567546e3a881bc9bcb525c0cb4e))
+* **deps:** update module golang.org/x/crypto to v0.60.0 ([#568](https://github.com/fclairamb/dbbat/issues/568)) ([11cead1](https://github.com/fclairamb/dbbat/commit/11cead18ca1a2d23bce241dcc6d057bb4820d347))
+
 ## [0.36.0](https://github.com/fclairamb/dbbat/compare/v0.35.0...v0.36.0) (2026-12-01)
 
 
