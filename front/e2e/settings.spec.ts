@@ -248,4 +248,37 @@ test.describe("Settings — parameter edit route", () => {
     await page.goto("settings/parameters/nope:nothing");
     await expect(page.getByText("Access Denied")).toBeVisible();
   });
+
+  test("the usage ping card shows why the ping is off and its payload", async ({
+    authenticatedPage,
+  }) => {
+    await authenticatedPage.goto("settings");
+    await expect(authenticatedPage.getByTestId("usage-ping-card")).toBeVisible();
+    await expect(authenticatedPage.getByTestId("usage-ping-status")).toHaveText(
+      "Disabled",
+    );
+    await expect(authenticatedPage.getByTestId("usage-ping-reason")).toContainText(
+      "run_mode",
+    );
+    await expect(
+      authenticatedPage.getByTestId("usage-ping-opt-out-var"),
+    ).toHaveText("DBB_I_USE_BUT_DONT_WANT_TO_HELP");
+    await expect(
+      authenticatedPage.getByTestId("usage-ping-docs-link"),
+    ).toHaveAttribute(
+      "href",
+      "https://dbbat.com/docs/configuration/usage-ping",
+    );
+    await authenticatedPage.getByTestId("usage-ping-payload-toggle").click();
+    await expect(authenticatedPage.getByTestId("usage-ping-payload")).toContainText(
+      "schemaVersion",
+    );
+  });
+
+  test("the usage ping card is absent for a viewer", async ({ page }) => {
+    await loginAs(page, "viewer", "viewer");
+    await page.goto("settings");
+    await expect(page.getByText("Settings are only available")).toBeVisible();
+    await expect(page.getByTestId("usage-ping-card")).toHaveCount(0);
+  });
 });

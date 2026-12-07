@@ -1757,6 +1757,22 @@ export function useUpdateInstanceTagging(options?: {
   });
 }
 
+export type InstanceUsage = components["schemas"]["InstanceUsage"];
+
+export function useInstanceUsage() {
+  return useQuery({
+    queryKey: ["instance", "usage"],
+    queryFn: async (): Promise<InstanceUsage> => {
+      const response = await apiClient.GET("/instance/usage");
+      if (response.error || !response.data) {
+        throw new Error("Failed to fetch usage ping state");
+      }
+      return response.data;
+    },
+    retry: false,
+  });
+}
+
 export function useParameters(groupKey?: string) {
   return useQuery({
     queryKey: ["parameters", groupKey],
