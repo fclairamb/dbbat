@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -347,4 +348,49 @@ func TestCloseIsIdempotentAndStopsAcceptingWork(t *testing.T) {
 	// Must not panic on a closed queue, and must not upload after shutdown.
 	u.Finish(t.Context(), uid)
 	assert.Equal(t, 0, rec.count())
+}
+
+// A file:// capture bucket is private: objects 0600, the directories dbbat
+// creates 0700, and nothing is staged in the shared temp dir. TMPDIR points at
+// a read-only directory, so an upload that stages there fails outright.
+func TestFileBucketCapturesArePrivate(t *testing.T) { //nolint:paralleltest // sets TMPDIR and the umask
+	tmp := t.TempDir()
+	require.NoError(t, os.Chmod(tmp, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(tmp, 0o700) })
+	t.Setenv("TMPDIR", tmp)
+
+	old := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(old) })
+
+	spool := t.TempDir()
+	bucketDir := t.TempDir()
+	rec := newRecorder()
+
+	u, err := OpenUploader(t.Context(), UploaderOptions{
+		URL:        "file://" + bucketDir,
+		SpoolDir:   spool,
+		InstanceID: "test-instance",
+		Recorder:   rec,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	uid := uuid.New()
+	spoolCapture(t, spool, uid, "pcapng-bytes")
+	u.Finish(t.Context(), uid)
+	key := waitForKey(t, rec, uid)
+
+	info, err := os.Stat(filepath.Join(bucketDir, filepath.FromSlash(key)))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	for dir := filepath.Dir(filepath.Join(bucketDir, filepath.FromSlash(key))); dir != bucketDir; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), dir)
+	}
+
+	entries, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }

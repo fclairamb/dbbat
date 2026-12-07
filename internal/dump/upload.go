@@ -139,6 +139,8 @@ func OpenUploader(ctx context.Context, opts UploaderOptions) (*Uploader, error) 
 		logger = slog.Default()
 	}
 
+	bucket.WarnIfPermissive(opts.URL, "capture bucket", logger)
+
 	u := &Uploader{
 		bucket:     bkt,
 		spoolDir:   opts.SpoolDir,
@@ -439,7 +441,7 @@ func (u *Uploader) upload(ctx context.Context, uid uuid.UUID) (string, error) {
 
 	key := u.Key(uid, info.ModTime())
 
-	w, err := u.bucket.NewWriter(ctx, key, &blob.WriterOptions{ContentType: ContentType})
+	w, err := u.bucket.NewWriter(ctx, key, bucket.PrivateWriterOptions(ContentType))
 	if err != nil {
 		return "", fmt.Errorf("open capture object %q: %w", key, err)
 	}

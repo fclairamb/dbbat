@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 
 	"gocloud.dev/blob"
@@ -79,10 +81,104 @@ func Open(ctx context.Context, raw string) (*blob.Bucket, error) {
 		return nil, err
 	}
 
-	b, err := blob.OpenBucket(ctx, normalized)
+	b, err := blob.OpenBucket(ctx, withPrivateFileOptions(normalized))
 	if err != nil {
 		return nil, fmt.Errorf("open bucket: %w", err)
 	}
 
 	return b, nil
+}
+
+// Modes of what dbbat writes into a file:// bucket. Captures and archives hold
+// plaintext statements, bind parameters and result rows, so they get the same
+// modes as the local spool (see dump.DirPerm).
+const (
+	// FilePerm is the mode of every object written to a file:// bucket.
+	FilePerm os.FileMode = 0o600
+
+	// DirPerm is the mode of the directories dbbat creates in a file:// bucket.
+	DirPerm os.FileMode = 0o700
+)
+
+// withPrivateFileOptions makes a file:// bucket private, unless the operator set
+// the parameters explicitly:
+//   - no_tmp_dir=true: objects are staged as <name>.<hex>.tmp in their final
+//     directory instead of the shared os.TempDir(), where a capture would sit
+//     under a listable name for the length of the upload;
+//   - dir_file_mode=0700: the directories fileblob creates (0777 otherwise).
+//
+// The object files themselves are chmodded by PrivateWriterOptions: fileblob
+// has no per-file mode option.
+func withPrivateFileOptions(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "file" {
+		return raw
+	}
+
+	q := u.Query()
+
+	sep := "?"
+	if strings.Contains(raw, "?") {
+		sep = "&"
+	}
+
+	if !q.Has("no_tmp_dir") {
+		raw += sep + "no_tmp_dir=true"
+		sep = "&"
+	}
+
+	if !q.Has("dir_file_mode") {
+		raw += sep + fmt.Sprintf("dir_file_mode=0%o", DirPerm)
+	}
+
+	return raw
+}
+
+// PrivateWriterOptions returns the writer options every object dbbat writes
+// goes through: on a file:// bucket the staging file is chmodded to FilePerm
+// before the first byte is written (the rename keeps the mode). Other drivers
+// do not expose an *os.File and are left alone.
+func PrivateWriterOptions(contentType string) *blob.WriterOptions {
+	return &blob.WriterOptions{
+		ContentType: contentType,
+		BeforeWrite: func(asFunc func(any) bool) error {
+			var f *os.File
+			if !asFunc(&f) {
+				return nil
+			}
+
+			if err := f.Chmod(FilePerm); err != nil {
+				return fmt.Errorf("restrict bucket object mode: %w", err)
+			}
+
+			return nil
+		},
+	}
+}
+
+// WarnIfPermissive logs a WARN when the base directory of a file:// bucket is
+// group- or world-accessible. dbbat creates the directories it needs 0700, but
+// an existing base directory keeps the mode the operator gave it. what names
+// the bucket in the message ("capture bucket", "archive bucket").
+func WarnIfPermissive(raw, what string, logger *slog.Logger) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "file" {
+		return
+	}
+
+	info, err := os.Stat(u.Path)
+	if err != nil {
+		return
+	}
+
+	if info.Mode().Perm()&0o077 == 0 {
+		return
+	}
+
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	logger.Warn(what+" directory is group- or world-accessible: other local users may read the captured data; restrict it to 0700",
+		slog.String("dir", u.Path), slog.String("mode", fmt.Sprintf("%#o", info.Mode().Perm())))
 }

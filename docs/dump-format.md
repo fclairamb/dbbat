@@ -341,6 +341,13 @@ role, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `~/.aws/credentials`) — and
 `file://` for a local directory or a mounted volume. Any path after the bucket
 is used as a key prefix.
 
+A `file://` bucket is kept private, like the local spool: captures are written
+`0600`, the directories dbbat creates are `0700` (`dir_file_mode=0700`), and each
+object is staged in its final directory (`no_tmp_dir=true`), never in the shared
+temp dir. An explicit `dir_file_mode` or `no_tmp_dir` in the URL wins. A base
+directory that already exists keeps its mode: dbbat logs a WARN at startup when it
+is group- or world-accessible.
+
 The region comes from the environment (`AWS_REGION`) or from the URL:
 `s3://my-bucket/captures?region=eu-west-1`. Other driver options travel the same
 way — `&endpoint=…&awssdk=v2&use_path_style=true` for a MinIO or Ceph endpoint,

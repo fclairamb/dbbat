@@ -209,6 +209,19 @@ func TestArchiveRoundTrip(t *testing.T) { //nolint:paralleltest // sequential te
 	assert.Contains(t, files[0], "/server="+f.server.UID.String()+"/"+f.conn.UID.String()+".parquet")
 	assert.True(t, ValidKey(files[0]))
 
+	// The archived rows are private: the object 0600, the directories dbbat
+	// created 0700 (the umask of the test run is at most 022).
+	objPath := filepath.Join(dir, filepath.FromSlash(files[0]))
+	info, err := os.Stat(objPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	for d := filepath.Dir(objPath); d != dir; d = filepath.Dir(d) {
+		info, err := os.Stat(d)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), d)
+	}
+
 	// Rows left PostgreSQL, statements stayed.
 	for i, q := range f.queries {
 		page, err := s.GetQueryRows(ctx, q, "", 100)
