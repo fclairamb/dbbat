@@ -160,17 +160,32 @@ var (
 // pin, so the text is the control. No dialect starts a read with any of them:
 // `COMMENT ON` is also PostgreSQL's (DDL there too), `RENAME TABLE` and
 // `PURGE BINARY LOGS` MySQL's, and T-SQL has none of the four as a statement.
+//
+// IMPORT is MySQL 8.0's `IMPORT TABLE FROM 'file.sdi'` (it creates tables from
+// serialized dictionary files) and PostgreSQL's `IMPORT FOREIGN SCHEMA`. The
+// MySQL read-only pin is not documented to cover it, so the text refuses it
+// too. No dialect starts a read with IMPORT.
 var writeKeywords = []string{
 	"INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE",
 	"CREATE", "ALTER", "GRANT", "REVOKE", "MERGE", "REPLACE",
-	"RENAME", "PURGE", "FLASHBACK", "COMMENT",
+	"RENAME", "PURGE", "FLASHBACK", "COMMENT", "IMPORT",
 }
 
-// DDL keywords. The last four: see writeKeywords. Oracle documents all four as
-// DDL statements, and PostgreSQL's COMMENT ON is one as well.
+// DDL keywords. RENAME, PURGE, FLASHBACK and COMMENT: see writeKeywords.
+// Oracle documents all four as DDL statements, and PostgreSQL's COMMENT ON is
+// one as well. The last three:
+//   - IMPORT: PostgreSQL's `IMPORT FOREIGN SCHEMA … INTO <schema>` (one foreign
+//     table created per remote table) and MySQL 8.0's `IMPORT TABLE FROM`.
+//   - SECURITY: PostgreSQL's `SECURITY LABEL ON …` (a catalog write).
+//   - REASSIGN: PostgreSQL's `REASSIGN OWNED BY a TO b` (ownership of every
+//     object a role owns transferred).
+//
+// Matching is on each statement's leading keyword, and no dialect starts a
+// read with any of the three.
 var ddlKeywords = []string{
 	"CREATE", "ALTER", "DROP", "TRUNCATE",
 	"RENAME", "PURGE", "FLASHBACK", "COMMENT",
+	"IMPORT", "SECURITY", "REASSIGN",
 }
 
 // Oracle-specific blocked patterns (always blocked regardless of grant controls).

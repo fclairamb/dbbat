@@ -1686,3 +1686,49 @@ func TestValidateMongoCommand_GetParameterNarrowed(t *testing.T) {
 	require.NoError(t, ValidateMongoCommand("hostInfo", "admin",
 		mongoBody(t, bson.D{{Key: "hostInfo", Value: 1}, {Key: "$db", Value: "admin"}}), db, readOnly))
 }
+
+// IMPORT FOREIGN SCHEMA, SECURITY LABEL and REASSIGN OWNED change the schema or
+// the catalog on PostgreSQL, yet start with none of CREATE/ALTER/DROP: the
+// leading-keyword list has to name them (scan 2026-12-07, L3).
+func TestIsDDLQuery_PostgresImportSecurityReassign(t *testing.T) {
+	t.Parallel()
+
+	ddl := []string{
+		"IMPORT FOREIGN SCHEMA remote FROM SERVER s INTO app",
+		"SECURITY LABEL ON TABLE t IS 'secret'",
+		"REASSIGN OWNED BY a TO b",
+		"/* note */ IMPORT FOREIGN SCHEMA remote FROM SERVER s INTO app",
+		"-- note\nsecurity label for selinux on table t is 'x'",
+		"  /* a */ /* b */ Reassign Owned By a To b",
+	}
+	for _, sql := range ddl {
+		assert.True(t, IsDDLQuery(sql, SyntaxPostgres), "should be DDL: %q", sql)
+	}
+
+	notDDL := []string{
+		"SELECT security_label FROM t",
+		"SELECT 'IMPORT FOREIGN SCHEMA' AS note",
+		"SELECT reassign FROM t",
+		"/* IMPORT FOREIGN SCHEMA */ SELECT 1",
+	}
+	for _, sql := range notDDL {
+		assert.False(t, IsDDLQuery(sql, SyntaxPostgres), "should not be DDL: %q", sql)
+	}
+}
+
+// MySQL 8.0's IMPORT TABLE creates tables from .sdi files: DDL for block_ddl,
+// and a write for read_only, whose session pin is not documented to cover it.
+func TestValidateMySQLQuery_ImportTable(t *testing.T) {
+	t.Parallel()
+
+	const sql = "IMPORT TABLE FROM '/tmp/export/t_1.sdi'"
+	blockDDL := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlBlockDDL}}}
+	readOnly := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
+	none := &store.Grant{Definition: &store.GrantDefinition{}}
+
+	require.ErrorIs(t, ValidateMySQLQuery(sql, blockDDL), ErrDDLBlocked)
+	require.ErrorIs(t, ValidateMySQLQuery(sql, readOnly), ErrReadOnlyViolation)
+	require.NoError(t, ValidateMySQLQuery(sql, none))
+	assert.True(t, IsWriteQuery(sql, SyntaxMySQL))
+	require.NoError(t, ValidateMySQLQuery("SELECT `import` FROM t", readOnly))
+}
