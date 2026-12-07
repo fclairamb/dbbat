@@ -353,7 +353,7 @@ func TestCloseIsIdempotentAndStopsAcceptingWork(t *testing.T) {
 // A file:// capture bucket is private: objects 0600, the directories dbbat
 // creates 0700, and nothing is staged in the shared temp dir. TMPDIR points at
 // a read-only directory, so an upload that stages there fails outright.
-func TestFileBucketCapturesArePrivate(t *testing.T) { //nolint:paralleltest // sets TMPDIR and the umask
+func TestFileBucketCapturesArePrivate(t *testing.T) { // not parallel: sets TMPDIR and the umask
 	tmp := t.TempDir()
 	require.NoError(t, os.Chmod(tmp, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(tmp, 0o700) })

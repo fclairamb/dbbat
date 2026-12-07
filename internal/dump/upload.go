@@ -139,7 +139,7 @@ func OpenUploader(ctx context.Context, opts UploaderOptions) (*Uploader, error) 
 		logger = slog.Default()
 	}
 
-	bucket.WarnIfPermissive(opts.URL, "capture bucket", logger)
+	bucket.WarnIfPermissive(ctx, opts.URL, "capture bucket", logger)
 
 	u := &Uploader{
 		bucket:     bkt,

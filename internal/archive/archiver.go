@@ -84,7 +84,7 @@ func Open(ctx context.Context, url string, dataStore *store.Store, logger *slog.
 		logger = slog.Default()
 	}
 
-	bucket.WarnIfPermissive(url, "archive bucket", logger)
+	bucket.WarnIfPermissive(ctx, url, "archive bucket", logger)
 
 	a := &Archiver{store: dataStore, bucket: b, logger: logger}
 

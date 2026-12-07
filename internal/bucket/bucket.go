@@ -160,7 +160,7 @@ func PrivateWriterOptions(contentType string) *blob.WriterOptions {
 // group- or world-accessible. dbbat creates the directories it needs 0700, but
 // an existing base directory keeps the mode the operator gave it. what names
 // the bucket in the message ("capture bucket", "archive bucket").
-func WarnIfPermissive(raw, what string, logger *slog.Logger) {
+func WarnIfPermissive(ctx context.Context, raw, what string, logger *slog.Logger) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "file" {
 		return
@@ -179,6 +179,6 @@ func WarnIfPermissive(raw, what string, logger *slog.Logger) {
 		logger = slog.Default()
 	}
 
-	logger.Warn(what+" directory is group- or world-accessible: other local users may read the captured data; restrict it to 0700",
+	logger.WarnContext(ctx, what+" directory is group- or world-accessible: other local users may read the captured data; restrict it to 0700",
 		slog.String("dir", u.Path), slog.String("mode", fmt.Sprintf("%#o", info.Mode().Perm())))
 }

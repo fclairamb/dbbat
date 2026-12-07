@@ -155,19 +155,38 @@ func TestWarnIfPermissive(t *testing.T) {
 
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o755))
-	WarnIfPermissive("file://"+dir, "capture bucket", logger)
+	WarnIfPermissive(t.Context(), "file://"+dir, "capture bucket", logger)
 	assert.Contains(t, buf.String(), "capture bucket directory is group- or world-accessible")
 	assert.Contains(t, buf.String(), "mode=0755")
 
 	buf.Reset()
 	require.NoError(t, os.Chmod(dir, 0o700))
-	WarnIfPermissive("file://"+dir, "capture bucket", logger)
-	WarnIfPermissive("file://"+dir+"/missing", "capture bucket", logger)
-	WarnIfPermissive("s3://bucket", "capture bucket", logger)
-	WarnIfPermissive("://bad", "capture bucket", logger)
+	WarnIfPermissive(t.Context(), "file://"+dir, "capture bucket", logger)
+	WarnIfPermissive(t.Context(), "file://"+dir+"/missing", "capture bucket", logger)
+	WarnIfPermissive(t.Context(), "s3://bucket", "capture bucket", logger)
+	WarnIfPermissive(t.Context(), "://bad", "capture bucket", logger)
 	assert.Empty(t, buf.String())
 
 	// A nil logger falls back to the default one.
 	require.NoError(t, os.Chmod(dir, 0o755))
-	WarnIfPermissive("file://"+dir, "capture bucket", nil)
+	WarnIfPermissive(t.Context(), "file://"+dir, "capture bucket", nil)
+}
+
+// A chmod failure aborts the write instead of leaving a readable object.
+func TestPrivateWriterOptionsChmodFailure(t *testing.T) {
+	t.Parallel()
+
+	f, err := os.Create(filepath.Join(t.TempDir(), "x"))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	err = PrivateWriterOptions("text/plain").BeforeWrite(func(i any) bool {
+		p, ok := i.(**os.File)
+		if ok {
+			*p = f
+		}
+
+		return ok
+	})
+	require.ErrorContains(t, err, "restrict bucket object mode")
 }
