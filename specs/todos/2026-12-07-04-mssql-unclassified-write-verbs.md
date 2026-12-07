@@ -39,3 +39,7 @@ This is the SQL Server counterpart of the 2026-10-30 finding about missing write
 ## Open questions
 
 - Should `BACKUP` and `RESTORE` be refused under **every** grant, like the always-blocked lists Oracle (`oracleBlockedPatterns`, `internal/proxy/shared/validation.go:174`) and MySQL already have? Recommended: yes. `RESTORE … WITH REPLACE` swaps the database a grant is scoped to, and `BACKUP … TO` moves a whole database out of the server past every byte quota and capture. Neither is something a grant through dbbat should offer. If yes, add an `mssqlBlockedPatterns` list applied before the grant controls, and keep the keyword additions above so they also cover the dynamic forms.
+
+## Resolved open questions
+
+- Refuse `BACKUP` and `RESTORE` under every grant (autopilot: recommended answer). Add an `mssqlBlockedPatterns` list applied before the grant controls, like Oracle's `oracleBlockedPatterns`, and keep the keyword additions above so they also cover the dynamic forms.
