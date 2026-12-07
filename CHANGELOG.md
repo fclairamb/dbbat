@@ -5,21 +5,21 @@
 
 ### Features
 
-* **front:** show the usage ping on the Settings page ([#575](https://github.com/fclairamb/dbbat/issues/575)) ([f0e34b0](https://github.com/fclairamb/dbbat/commit/f0e34b0b9e451e488d77acef95d30b01ed0b22f2))
+* **front:** the Settings page shows the anonymous daily usage ping to admins: whether it is on (and why not when it is off), the receiver endpoint, the next and last sends, and the exact JSON payload it sends ([#575](https://github.com/fclairamb/dbbat/issues/575)) ([f0e34b0](https://github.com/fclairamb/dbbat/commit/f0e34b0b9e451e488d77acef95d30b01ed0b22f2))
 
 
 ### Bug Fixes
 
-* **oracle:** hand a call read past a covered statement back to the relay ([#574](https://github.com/fclairamb/dbbat/issues/574)) ([f8decf7](https://github.com/fclairamb/dbbat/commit/f8decf73cd7b83bc0870437cb804549a0077a3ac))
-* **security:** close the 2026-12-07 scan findings (approval holds, audit chain, SQL Server, proxy hardening) ([#571](https://github.com/fclairamb/dbbat/issues/571)) ([f5792fc](https://github.com/fclairamb/dbbat/commit/f5792fcadecd5b45a2ffaa041d69a605ecb3ee75))
-* thread repeated termination alerts instead of "+N more" ([#565](https://github.com/fclairamb/dbbat/issues/565)) ([05a7904](https://github.com/fclairamb/dbbat/commit/05a790414e24c4d2b8c156f545b38e1b91de17b0))
+* **security:** fix the findings of the 2026-12-07 security scan (v0.36.1 only shipped their specs): PostgreSQL approval holds and query logs use the statement the portal was bound to, and an Execute of a statement dbbat never saw is refused under `read_only`, `block_ddl`, `block_copy` and approval patterns; `audit verify --queries` flags a session missing its first statements unless a retention window explains it; SQL Server no longer sizes PLP allocations from a declared length, refuses `DENY`, `UPDATETEXT`/`WRITETEXT` and `ENABLE`/`DISABLE TRIGGER` under `read_only`, and refuses `BACKUP` and `RESTORE` under every grant; a per-IP budget of 20 failed password checks in 2 minutes covers every login path and listener; Oracle starts the statement timeout on unnameable frames; `block_ddl` catches `IMPORT FOREIGN SCHEMA`, `SECURITY LABEL` and `REASSIGN OWNED`; `file://` buckets write `0600` files in `0700` directories; MongoDB's `getParameter` follows mongod's truthiness; MySQL streams result sets row by row instead of buffering them ([#571](https://github.com/fclairamb/dbbat/issues/571)) ([f5792fc](https://github.com/fclairamb/dbbat/commit/f5792fcadecd5b45a2ffaa041d69a605ecb3ee75))
+* **oracle:** a call pipelined right behind a fragmented statement is no longer folded into it: it is gated, held and recorded on its own (GHSA-cm84-3269-8f6m) ([#574](https://github.com/fclairamb/dbbat/issues/574)) ([f8decf7](https://github.com/fclairamb/dbbat/commit/f8decf73cd7b83bc0870437cb804549a0077a3ac))
+* **notify:** repeated termination alerts are posted in full in the first alert's thread instead of a "+N more" message at the channel root ([#565](https://github.com/fclairamb/dbbat/issues/565)) ([05a7904](https://github.com/fclairamb/dbbat/commit/05a790414e24c4d2b8c156f545b38e1b91de17b0))
 
 ## [0.36.1](https://github.com/fclairamb/dbbat/compare/v0.36.0...v0.36.1) (2026-12-07)
 
 
 ### Bug Fixes
 
-* **security:** close the findings of the 2026-12-07 security scan: PostgreSQL approval holds and query logs now use the statement text the portal was bound to, `audit verify --queries` flags a deleted session prefix with no retention window to explain it, SQL Server no longer pre-sizes PLP allocations from a declared length and classifies `DENY`, `RESTORE`, `BACKUP`, `UPDATETEXT`/`WRITETEXT` and `ENABLE`/`DISABLE TRIGGER` as writes, the per-source password failure budget covers every password check, Oracle starts the statement timeout on unnameable frames, `block_ddl` catches `IMPORT FOREIGN SCHEMA`, `SECURITY LABEL` and `REASSIGN OWNED`, `file://` buckets write private files, MongoDB's `getParameter` gate handles non-integer values, and MySQL streams upstream result sets instead of buffering them ([#570](https://github.com/fclairamb/dbbat/issues/570)) ([43ca297](https://github.com/fclairamb/dbbat/commit/43ca2970556f19d996379a110f59878d861cb749))
+* **security:** file the specs for the findings of the 2026-12-07 security scan (the fixes ship in 0.37.0) ([#570](https://github.com/fclairamb/dbbat/issues/570)) ([43ca297](https://github.com/fclairamb/dbbat/commit/43ca2970556f19d996379a110f59878d861cb749))
 * **deps:** update go-oidc to v3.22.0, go-mysql to v1.17.0, gocloud.dev to v0.50.0 and golang.org/x/crypto to v0.60.0 ([#566](https://github.com/fclairamb/dbbat/issues/566), [#562](https://github.com/fclairamb/dbbat/issues/562), [#567](https://github.com/fclairamb/dbbat/issues/567), [#568](https://github.com/fclairamb/dbbat/issues/568)) ([e873712](https://github.com/fclairamb/dbbat/commit/e873712531bf46c7a302a4e3412cb800574437e1), [cb82219](https://github.com/fclairamb/dbbat/commit/cb822193fc4d8754a91a2027cd0488020b805f82), [e1caf3c](https://github.com/fclairamb/dbbat/commit/e1caf3c1329dd567546e3a881bc9bcb525c0cb4e), [11cead1](https://github.com/fclairamb/dbbat/commit/11cead18ca1a2d23bce241dcc6d057bb4820d347))
 
 ## [0.36.0](https://github.com/fclairamb/dbbat/compare/v0.35.0...v0.36.0) (2026-12-01)
