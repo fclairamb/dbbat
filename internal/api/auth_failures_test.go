@@ -414,7 +414,7 @@ func reachCeiling(t *testing.T, server *Server, router *gin.Engine) {
 	require.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
 }
 
-// POST /auth/login and PUT /auth/password are IP rate limited before any
+// POST /auth/login, PUT /auth/password and PUT /users/:uid/password are IP rate limited before any
 // credential is looked at, against spraying many usernames from one source.
 func TestLoginRoutes_PreAuthIPRateLimit(t *testing.T) {
 	t.Parallel()
@@ -431,6 +431,7 @@ func TestLoginRoutes_PreAuthIPRateLimit(t *testing.T) {
 	for _, route := range []struct{ method, path, remote string }{
 		{http.MethodPost, "/api/v1/auth/login", "192.0.2.1"},
 		{http.MethodPut, "/api/v1/auth/password", "192.0.2.2"},
+		{http.MethodPut, "/api/v1/users/0193a000-0000-7000-8000-000000000001/password", "192.0.2.3"},
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			t.Parallel()
@@ -608,5 +609,90 @@ func TestPasswordChange_UsernameCeiling(t *testing.T) {
 			w = put("203.0.113.22", "wrong", "another-password")
 			require.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
 		})
+	}
+}
+
+// sprayRoutes are the doors of the API that check a password, each as a
+// request for username with password from remoteIP. The server is the
+// throttled one (test mode off), without the PreAuth request limiter, so
+// only the tracker's per-source failure budget can refuse.
+func sprayRoutes(t *testing.T, server *Server, user *store.User) map[string]func(remoteIP, username, password string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	router := gin.New()
+	router.PUT("/api/v1/users/:uid/password", server.handleChangePassword)
+	router.GET("/probe", server.handleBasicAuth, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+	serve := func(req *http.Request, remoteIP string) *httptest.ResponseRecorder {
+		req.RemoteAddr = remoteIP + ":40000"
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		return w
+	}
+
+	return map[string]func(remoteIP, username, password string) *httptest.ResponseRecorder{
+		"PUT /users/:uid/password": func(remoteIP, username, password string) *httptest.ResponseRecorder {
+			payload, _ := json.Marshal(map[string]string{
+				"username": username, "current_password": password, "new_password": "brand-new-password",
+			})
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/users/"+user.UID.String()+"/password", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+
+			return serve(req, remoteIP)
+		},
+		"Basic Auth": func(remoteIP, username, password string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+			req.SetBasicAuth(username, password)
+
+			return serve(req, remoteIP)
+		},
+	}
+}
+
+// Password spraying: one source trying a password against many usernames is
+// refused once over its failure budget, whatever the door. Before the fix each
+// new username met a fresh backoff, so every attempt was a 401.
+func TestPasswordSpraying_SourceFailureBudget(t *testing.T) {
+	t.Parallel()
+
+	for name := range sprayRoutes(t, throttledLoginServer(t).server, &store.User{}) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tl := throttledLoginServer(t)
+			attempt := sprayRoutes(t, tl.server, tl.user)[name]
+
+			const sprayer, owner = "192.0.2.90", "198.51.100.90"
+
+			for i := 0; i < cache.AuthSourceFailureBudget; i++ {
+				w := attempt(sprayer, fmt.Sprintf("sprayed-%d", i), "Winter2026!")
+				require.Equal(t, http.StatusUnauthorized, w.Code, "attempt %d: %s", i+1, w.Body.String())
+			}
+
+			// Over the budget: a fresh username, even with the right
+			// password, is refused before the check.
+			w := attempt(sprayer, "alice", "correct-horse")
+			require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+			assert.NotEmpty(t, w.Header().Get("Retry-After"))
+
+			// Positive control: the owner, from another address, gets in.
+			w = attempt(owner, "alice", "correct-horse")
+			require.Less(t, w.Code, http.StatusMultipleChoices, "the owner from another address: %s", w.Body.String())
+		})
+	}
+}
+
+// Positive control: failures are counted, not requests, so a Basic Auth
+// client authenticating correctly on every call is never throttled.
+func TestBasicAuth_SuccessfulCallsAreNeverThrottled(t *testing.T) {
+	t.Parallel()
+
+	tl := throttledLoginServer(t)
+	attempt := sprayRoutes(t, tl.server, tl.user)["Basic Auth"]
+
+	for i := 0; i < 3*cache.AuthSourceFailureBudget; i++ {
+		w := attempt("192.0.2.91", "alice", "correct-horse")
+		require.Equal(t, http.StatusNoContent, w.Code, "call %d: %s", i+1, w.Body.String())
 	}
 }

@@ -405,8 +405,14 @@ func (s *Server) setupRouter() *gin.Engine {
 			v1.POST("/slack/interactions", s.handleSlackInteraction)
 		}
 
-		// Password change endpoint uses credential auth from body (not Bearer token)
-		v1.PUT("/users/:uid/password", s.handleChangePassword)
+		// Password change endpoint uses credential auth from body (not Bearer
+		// token). It checks a password without any authentication at the
+		// middleware layer, so it is IP rate limited like its two siblings.
+		if s.rateLimiter != nil {
+			v1.PUT("/users/:uid/password", s.rateLimiter.PreAuthMiddleware(), s.handleChangePassword)
+		} else {
+			v1.PUT("/users/:uid/password", s.handleChangePassword)
+		}
 
 		// All other routes require authentication
 		authenticated := v1.Group("")
