@@ -206,6 +206,12 @@ linters:
   exclusions:
     generated: lax
     rules:
+      # The usage ping's payload is camelCase: its envelope (schemaVersion,
+      # installUid) is fixed by the receiver, github.com/fclairamb/install-pings,
+      # which SolidPing feeds with the same shape.
+      - linters:
+          - tagliatelle
+        path: "internal/usage/usage\\.go"
       - linters:
           - wsl_v5
           - mnd
