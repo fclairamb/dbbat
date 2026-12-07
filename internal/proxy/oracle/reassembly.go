@@ -195,7 +195,9 @@ func (s *session) readStatementFragments(pkt *TNSPacket, ttc []byte, need int) (
 		// read, on the full budget), or the statement is covered but landed on
 		// a full-sized fragment and dbbat has to find out whether the message
 		// continues (a peek, on the short one).
-		next, err := s.readStatementContinuation(need <= 0)
+		peek := need <= 0
+
+		next, err := s.readStatementContinuation(peek)
 		if err != nil {
 			if errors.Is(err, errNoMoreFragments) {
 				// The peek closed with nothing behind it: the message really
@@ -206,6 +208,26 @@ func (s *session) readStatementFragments(pkt *TNSPacket, ttc []byte, need int) (
 			}
 
 			return nil, fmt.Errorf("%w: %w", errReassemblyAborted, err)
+		}
+
+		// The statement is covered, and what the peek found opens a call of its
+		// own: the client pipelined its next call behind this message. Absorbing
+		// it would forward it upstream inside this message's packets, decoded by
+		// nobody, gated by nothing and recorded nowhere, while the server runs
+		// it as the separate call it is. So the message ends here, and the
+		// packet goes back to the relay as the next one to read, where it waits
+		// for this call's answer like any pipelined call and is gated on its
+		// own. The relay dumps it then, which is why it is not dumped here.
+		//
+		// The test is isGatedCall, the one the call-turn wait already relies on
+		// to tell a new call from the rest of the one in flight. Bytes still
+		// owed (a required read) are never tested: the declared length says
+		// they belong to this statement, and the server reads them as such.
+		if peek && isGatedCall(next) {
+			s.callTurn.held = append(s.callTurn.held, next)
+			out.complete = true
+
+			break
 		}
 
 		if s.dump != nil {
