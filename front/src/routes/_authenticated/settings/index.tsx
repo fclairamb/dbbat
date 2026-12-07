@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { parameterRouteKey } from "@/lib/parameter-key";
 import {
   useInstance,
+  useInstanceUsage,
   useUpdateInstancePublic,
   useUpdateInstanceLimits,
   useUpdateInstanceRetention,
@@ -16,6 +17,7 @@ import {
 } from "@/api";
 import { DeleteWindowWarning, formatSeconds } from "@/components/shared/RetentionDuration";
 import { PageHeader } from "@/components/shared/PageHeader";
+import { formatDateTime } from "@/lib/date-utils";
 import { navItem } from "@/lib/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -99,6 +101,7 @@ function SettingsPage() {
       <RetentionSection />
       <TaggingSection />
       <PublicAdvertisementSection />
+      <UsagePingSection />
       <RawParametersSection />
     </div>
   );
@@ -838,6 +841,113 @@ function ProtocolOverrideRow({
         </Badge>
       </div>
     </div>
+  );
+}
+
+const usageDisabledReasons: Record<string, string> = {
+  opt_out: "Opted out with DBB_I_USE_BUT_DONT_WANT_TO_HELP",
+  run_mode: "Not sent in this run mode (test, demo or dev)",
+  dev_build: "Not sent from a development build",
+  no_url: "No receiver URL configured",
+};
+
+function UsagePingSection() {
+  const { data: usage, isLoading, isError } = useInstanceUsage();
+
+  return (
+    <Card data-testid="usage-ping-card">
+      <CardHeader>
+        <CardTitle>Usage ping</CardTitle>
+        <CardDescription>
+          A daily anonymous ping tells the DBBat maintainers which versions and
+          features are in use. Below is its exact payload. Opting out is an
+          environment decision: set{" "}
+          <code data-testid="usage-ping-opt-out-var">
+            {usage?.opt_out_env_var ?? "DBB_I_USE_BUT_DONT_WANT_TO_HELP"}
+          </code>{" "}
+          to <code>true</code>.{" "}
+          <a
+            href="https://dbbat.com/docs/configuration/usage-ping"
+            target="_blank"
+            rel="noreferrer"
+            className="underline"
+            data-testid="usage-ping-docs-link"
+          >
+            Learn more
+          </a>
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {isLoading && <p className="text-sm text-muted-foreground">Loading...</p>}
+        {isError && (
+          <p className="text-sm text-destructive" data-testid="usage-ping-error">
+            Could not load the usage ping state.
+          </p>
+        )}
+        {usage && (
+          <>
+            <dl className="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
+              <dt className="text-muted-foreground">Status</dt>
+              <dd data-testid="usage-ping-status">
+                <Badge variant={usage.enabled ? "default" : "secondary"}>
+                  {usage.enabled ? "Enabled" : "Disabled"}
+                </Badge>
+              </dd>
+              {!usage.enabled && usage.disabled_reason && (
+                <>
+                  <dt className="text-muted-foreground">Reason</dt>
+                  <dd data-testid="usage-ping-reason">
+                    {usageDisabledReasons[usage.disabled_reason] ??
+                      usage.disabled_reason}{" "}
+                    (<code>{usage.disabled_reason}</code>)
+                  </dd>
+                </>
+              )}
+              <dt className="text-muted-foreground">Endpoint</dt>
+              <dd className="break-all" data-testid="usage-ping-endpoint">
+                {usage.endpoint || "-"}
+              </dd>
+              {usage.next_ping_at && (
+                <>
+                  <dt className="text-muted-foreground">Next ping</dt>
+                  <dd data-testid="usage-ping-next">
+                    {formatDateTime(usage.next_ping_at)}
+                  </dd>
+                </>
+              )}
+              <dt className="text-muted-foreground">Last sent</dt>
+              <dd data-testid="usage-ping-last-sent">
+                {usage.last_sent_at ? formatDateTime(usage.last_sent_at) : "Never"}
+              </dd>
+              <dt className="text-muted-foreground">Last result</dt>
+              <dd data-testid="usage-ping-last-status">
+                {usage.last_status || "-"}
+              </dd>
+            </dl>
+            <Collapsible data-testid="usage-ping-payload-section">
+              <CollapsibleTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="usage-ping-payload-toggle"
+                >
+                  <ChevronDown className="mr-2 h-4 w-4" />
+                  Show payload
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <pre
+                  className="mt-3 max-h-96 overflow-auto rounded-md bg-muted p-3 text-xs"
+                  data-testid="usage-ping-payload"
+                >
+                  {JSON.stringify(usage.payload, null, 2)}
+                </pre>
+              </CollapsibleContent>
+            </Collapsible>
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
