@@ -528,3 +528,80 @@ func TestUnterminatedStatementIsNotReportedAsNestedDynamicSQL(t *testing.T) {
 	require.NotErrorIs(t, err, shared.ErrDynamicSQLNotCheckable)
 	assert.NotContains(t, err.Error(), "built from dynamic SQL")
 }
+
+// boundaryAlignedSelect is a read the grant allows, sized so that its declared
+// statement is covered exactly at the end of a full-sized fragment: the one
+// alignment where the collector has to peek to learn whether the message is
+// over, and so the one where a packet sent right behind it is read by the
+// collector rather than by the relay.
+func boundaryAlignedSelect(t *testing.T) []byte {
+	t.Helper()
+
+	frame := buildJDBCExecOfSize(t, "SELECT "+strings.Repeat("1+", 200)+"1 FROM DUAL", 2*oracleSDUFragment)
+
+	_, owed := statementFragmentShortfall(frame[:2*oracleSDUFragment], false)
+	require.False(t, owed, "the fixture must leave nothing owed at the end of a full-sized fragment")
+
+	return frame
+}
+
+// TestPipelinedCallBehindAFragmentBoundaryIsGatedOnItsOwn is the regression: a
+// call the client sends right behind a fragmented statement that ends on a
+// fragment boundary used to be absorbed as that statement's continuation, and
+// forwarded upstream inside its packets without ever being decoded, gated or
+// recorded. It is the client's next call, and it must be refused exactly as it
+// is when sent on its own.
+func TestPipelinedCallBehindAFragmentBoundaryIsGatedOnItsOwn(t *testing.T) {
+	t.Parallel()
+
+	grant := &store.Grant{Definition: &store.GrantDefinition{
+		Controls: []string{store.ControlReadOnly, store.ControlBlockDDL},
+	}}
+	p := newFragmentedProbe(t, grant)
+
+	written := p.execFragmented(boundaryAlignedSelect(t))
+	require.Len(t, written[1], testSDU, "the statement must end on a full-sized fragment")
+
+	refused := buildJDBCExec("DROP TABLE payroll")
+	p.exec(refused)
+
+	// The read travels on its own: the upstream gets exactly its packets.
+	p.expectForwardedFragments(written)
+
+	// The pipelined call waits for the read's answer, then is gated like any
+	// other call. Before the fix it was already upstream by now, and the pipe
+	// being unbuffered, the proxy would be parked writing it.
+	p.session.noteUpstreamResponse()
+	p.expectRefusal(refused, "not permitted")
+
+	p.expectCleanEOF()
+}
+
+// TestPipelinedCallBehindAFragmentBoundaryPositiveControl: an allowed call sent
+// the same way still reaches the upstream, after the read is answered, and is
+// recorded as its own statement rather than folded into the read.
+func TestPipelinedCallBehindAFragmentBoundaryPositiveControl(t *testing.T) {
+	t.Parallel()
+
+	grant := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{store.ControlReadOnly}}}
+	p := newFragmentedProbe(t, grant)
+
+	written := p.execFragmented(boundaryAlignedSelect(t))
+
+	allowed := buildJDBCExec("SELECT 2 FROM DUAL")
+	p.exec(allowed)
+
+	p.expectForwardedFragments(written)
+	p.session.noteUpstreamResponse()
+	p.expectForwarded(allowed)
+
+	p.session.trackerMu.Lock()
+	pending := p.session.tracker.pendingQuery
+	p.session.trackerMu.Unlock()
+
+	require.NotNil(t, pending)
+	require.NotNil(t, pending.cursor)
+	assert.Equal(t, "SELECT 2 FROM DUAL", pending.cursor.sql)
+
+	p.expectCleanEOF()
+}
