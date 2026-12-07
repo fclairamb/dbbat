@@ -165,6 +165,23 @@ func TestBlockedParse_DoesNotDoubleRecordOnExecute(t *testing.T) {
 	assertBlockedRow(t, rows[0], sql, ErrWriteNotPermitted)
 }
 
+// TestExecuteUnknownStatement_IsRefusedAndPersisted: a portal bound from a
+// statement name dbbat never saw, executed under a read_only grant, is refused
+// (dbbat cannot check what it cannot name) and leaves a queries row naming the
+// statement and the reason.
+func TestExecuteUnknownStatement_IsRefusedAndPersisted(t *testing.T) {
+	t.Parallel()
+
+	dataStore := newCopyTestStore(t)
+	s := newRefusingSession(t, dataStore, []string{store.ControlReadOnly})
+
+	s.handleBind(&pgproto3.Bind{DestinationPortal: "p1", PreparedStatement: "ghost"})
+	require.ErrorIs(t, s.handleExecute(&pgproto3.Execute{Portal: "p1"}), ErrUnknownPreparedStatement)
+
+	rows := awaitBlockedQueries(t, s, 1)
+	assertBlockedRow(t, rows[0], `-- unknown prepared statement "ghost"`, ErrUnknownPreparedStatement)
+}
+
 // TestBlockedStatements_AreOrdinaryChainAppends runs refusals through a store
 // with the HMAC query chain switched on. `queries` is chained per connection,
 // so a refusal row is only correct if it is an ordinary link in that chain —
