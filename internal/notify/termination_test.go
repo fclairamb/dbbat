@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func newTestTerminationNotifier(f *fakeSlack, includeSQL bool, window time.Durat
 		log:                nopLogger(),
 		terminationSQL:     includeSQL,
 		terminationWindow:  window,
-		terminationPending: make(map[terminationCoalesceKey]*terminationCoalesce),
+		terminationThreads: make(map[terminationThreadKey]*terminationThread),
 	}
 }
 
@@ -179,12 +180,83 @@ func TestNotifyTermination_NilNotifierIsNoOp(t *testing.T) {
 	(*SlackNotifier)(nil).NotifyTermination(context.Background(), sampleTerminationEvent())
 }
 
-// TestNotifyTermination_Coalesces is the spec's rate-limiting case: repeated
-// terminations for the same (user, database, reason) inside the window fold
-// into one follow-up, not one post each. 8 events in a window -> 2 posts (the
-// first immediate, the rest coalesced into the follow-up once the window
-// closes).
-func TestNotifyTermination_Coalesces(t *testing.T) {
+// threadTSs returns the thread_ts of every chat.postMessage call so far, in
+// order: "" for a top-level post.
+func threadTSs(f *fakeSlack) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, 0, len(f.postCalls))
+	for _, call := range f.postCalls {
+		out = append(out, call.Get("thread_ts"))
+	}
+
+	return out
+}
+
+// TestNotifyTermination_RepeatsReplyInThread: repeated terminations for the
+// same (user, database, reason) inside the window post one top-level message,
+// then every repeat in full as a reply in its thread — no "+N more" summary.
+func TestNotifyTermination_RepeatsReplyInThread(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSlack(t)
+	n := newTestTerminationNotifier(f, true, time.Minute)
+
+	ev := sampleTerminationEvent()
+
+	for range 4 {
+		n.NotifyTermination(context.Background(), ev)
+	}
+
+	require.Equal(t, []string{"", "1.2", "1.2", "1.2"}, threadTSs(f))
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, call := range f.postCalls {
+		require.Contains(t, call.Get("blocks"), "prod-datalake-ro", "every reply carries the full alert")
+		require.NotContains(t, call.Get("text"), "more in the last")
+	}
+}
+
+// TestNotifyTermination_ConcurrentRepeatsShareOneRoot: repeats racing the
+// root post wait for it and reply in its thread rather than each opening a
+// top-level message.
+func TestNotifyTermination_ConcurrentRepeatsShareOneRoot(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSlack(t)
+	n := newTestTerminationNotifier(f, true, time.Minute)
+
+	ev := sampleTerminationEvent()
+
+	var wg sync.WaitGroup
+
+	for range 8 {
+		wg.Go(func() { n.NotifyTermination(context.Background(), ev) })
+	}
+
+	wg.Wait()
+
+	roots := 0
+
+	for _, ts := range threadTSs(f) {
+		if ts == "" {
+			roots++
+		} else {
+			require.Equal(t, "1.2", ts)
+		}
+	}
+
+	require.Equal(t, 1, roots)
+	require.Equal(t, 8, f.postCount())
+}
+
+// TestNotifyTermination_WindowClosedStartsNewThread: once the window has
+// elapsed since the last repeat, the next termination is a new top-level
+// message again.
+func TestNotifyTermination_WindowClosedStartsNewThread(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeSlack(t)
@@ -192,26 +264,39 @@ func TestNotifyTermination_Coalesces(t *testing.T) {
 
 	ev := sampleTerminationEvent()
 
-	for range 8 {
-		n.NotifyTermination(context.Background(), ev)
-	}
+	n.NotifyTermination(context.Background(), ev)
+	n.NotifyTermination(context.Background(), ev)
+	time.Sleep(60 * time.Millisecond)
+	n.NotifyTermination(context.Background(), ev)
 
-	require.Equal(t, 1, f.postCount(), "only the first of the burst posts immediately")
-
-	require.Eventually(t, func() bool {
-		return f.postCount() == 2
-	}, time.Second, 5*time.Millisecond, "the coalesced follow-up posts once the window closes")
-
-	// No third post: the window closing with nothing further queued must not
-	// post an empty follow-up.
-	time.Sleep(50 * time.Millisecond)
-	require.Equal(t, 2, f.postCount())
+	require.Equal(t, []string{"", "1.2", ""}, threadTSs(f))
 }
 
-// TestNotifyTermination_DistinctKeysDoNotCoalesce checks the grouping key
-// itself: a different reason (or user, or database) must never be folded
-// into another key's window.
-func TestNotifyTermination_DistinctKeysDoNotCoalesce(t *testing.T) {
+// TestNotifyTermination_RootFailureFallsBackToTopLevel: when the root post
+// failed there is no thread to reply in, so a repeat posts top-level rather
+// than being lost.
+func TestNotifyTermination_RootFailureFallsBackToTopLevel(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSlack(t)
+	n := newTestTerminationNotifier(f, true, time.Minute)
+
+	f.mu.Lock()
+	f.postResp = func() string { return `{"ok":false,"error":"channel_not_found"}` }
+	f.mu.Unlock()
+
+	ev := sampleTerminationEvent()
+
+	n.NotifyTermination(context.Background(), ev)
+	n.NotifyTermination(context.Background(), ev)
+
+	require.Equal(t, []string{"", ""}, threadTSs(f))
+}
+
+// TestNotifyTermination_DistinctKeysDoNotShareAThread checks the grouping key
+// itself: a different reason (or user, or database) must never reply in
+// another key's thread.
+func TestNotifyTermination_DistinctKeysDoNotShareAThread(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeSlack(t)
@@ -225,7 +310,7 @@ func TestNotifyTermination_DistinctKeysDoNotCoalesce(t *testing.T) {
 	n.NotifyTermination(context.Background(), timeout)
 	n.NotifyTermination(context.Background(), quota)
 
-	require.Equal(t, 2, f.postCount(), "distinct reasons must each post immediately")
+	require.Equal(t, []string{"", ""}, threadTSs(f), "distinct reasons must each post top-level")
 }
 
 var errBucketUnreachable = errors.New("bucket unreachable")
