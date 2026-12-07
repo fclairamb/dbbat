@@ -21,7 +21,7 @@ The diagnostic allowlist lets `getParameter` read only named parameters and refu
 
 ## Tests
 
-- `internal/proxy/shared/validation_test.go`, next to the getParameter table (`validation_test.go:1652`): `{getParameter: {allParameters: 0.5}, featureCompatibilityVersion: 1, $db: "admin"}` is refused, and so are `-1.5`, `1e-9` and a `Decimal128` value. Fails before the fix (0.5 and 1e-9 are allowed).
+- `internal/proxy/shared/validation_test.go`, next to the getParameter table (`validation_test.go:1652`): a `getParameter` document form whose `allParameters` is the double `0.5`, next to one allowlisted name, is refused, and so are `-1.5`, `1e-9` and a `Decimal128` value. Fails before the fix (0.5 and 1e-9 are allowed).
 - Positive control: `allParameters: false`, `0`, `0.0` and `null` with an allowlisted name are still allowed, and `getParameter: 1` with an allowlisted name is unchanged.
 
 ## To verify
