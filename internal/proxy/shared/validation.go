@@ -21,6 +21,9 @@ var (
 	// statement. See ValidateOracleLogonAlterSession.
 	ErrOracleLogonAlterSessionShape = errors.New("only a single ALTER SESSION statement is accepted at logon")
 	ErrMySQLPatternBlocked          = errors.New("blocked: this MySQL operation is not permitted through the proxy")
+	// ErrMSSQLPatternBlocked — a SQL Server statement refused whatever the
+	// grant (BACKUP, RESTORE). See mssqlBlockedPatterns.
+	ErrMSSQLPatternBlocked = errors.New("blocked: this SQL Server operation is not permitted through the proxy")
 	// ErrReadOnlyProcedureCall — a read_only grant met a statement that runs
 	// code dbbat cannot see: a stored procedure call (`CALL`), or a PostgreSQL
 	// `DO` block. What the code does is in the database, not in the statement,

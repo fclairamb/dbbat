@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -162,4 +163,160 @@ func TestValidateMSSQLBatch_BlocksPasswordChangeInDynamicSQL(t *testing.T) {
 		})
 		require.ErrorIs(t, err, ErrPasswordChangeBlocked, sql)
 	}
+}
+
+// mssqlUnclassifiedWrites are the T-SQL statements that write, or change the
+// database or its permissions, without any keyword the controls first listed.
+var mssqlUnclassifiedWrites = []string{
+	"DENY SELECT ON t TO public",
+	"UPDATETEXT t.c @ptr 0 NULL 'x'",
+	"WRITETEXT t.c @ptr 'x'",
+	"DISABLE TRIGGER audit_trg ON t",
+	"enable trigger all on database",
+	"DISABLE /* c */ TRIGGER audit_trg ON t",
+}
+
+// mssqlAlwaysBlocked are refused whatever the grant (mssqlBlockedPatterns).
+var mssqlAlwaysBlocked = []string{
+	"RESTORE DATABASE d FROM DISK = 'x.bak' WITH REPLACE",
+	"BACKUP DATABASE d TO DISK = 'x.bak'",
+	"backup database other TO URL = 'https://acme.example/x.bak'",
+}
+
+// mssqlStatementForms puts a statement first, second in a batch, and inside
+// both dynamic-SQL wrappers.
+func mssqlStatementForms(stmt string) []string {
+	quoted := strings.ReplaceAll(stmt, "'", "''")
+
+	return []string{
+		stmt,
+		"SELECT 1\n" + stmt,
+		"EXEC('" + quoted + "')",
+		"EXEC sp_executesql N'" + quoted + "'",
+	}
+}
+
+// validateMSSQLWithDynamic is checkStatement's shape in the proxy: the batch,
+// then every dynamic payload through the same check.
+func validateMSSQLWithDynamic(sql string, grant *store.Grant) error {
+	if err := ValidateMSSQLBatch(sql, grant); err != nil {
+		return err
+	}
+
+	dyn, readable := MSSQLDynamicSQL(sql)
+
+	return ValidateDynamicSQL(dyn, readable, grant, func(text string) error {
+		return ValidateMSSQLBatch(text, grant)
+	})
+}
+
+func TestValidateMSSQLBatch_RefusesUnclassifiedWrites(t *testing.T) {
+	t.Parallel()
+
+	grants := map[string]struct {
+		grant *store.Grant
+		want  error
+	}{
+		"read_only":           {controlGrant(store.ControlReadOnly), ErrReadOnlyViolation},
+		"block_ddl":           {controlGrant(store.ControlBlockDDL), ErrDDLBlocked},
+		"read_only+block_ddl": {controlGrant(store.ControlReadOnly, store.ControlBlockDDL), ErrReadOnlyViolation},
+	}
+
+	for name, g := range grants {
+		for _, stmt := range mssqlUnclassifiedWrites {
+			// DENY, UPDATETEXT and WRITETEXT write data or permissions, not
+			// the schema: block_ddl alone lets them through.
+			want := g.want
+			if name == "block_ddl" && !strings.Contains(strings.ToUpper(stmt), "TRIGGER") {
+				want = nil
+			}
+
+			for _, sql := range mssqlStatementForms(stmt) {
+				t.Run(name+"/"+sql, func(t *testing.T) {
+					t.Parallel()
+
+					err := validateMSSQLWithDynamic(sql, g.grant)
+					if want == nil {
+						require.NoError(t, err)
+
+						return
+					}
+
+					require.ErrorIs(t, err, want)
+				})
+			}
+		}
+	}
+}
+
+func TestValidateMSSQLBatch_BlocksBackupRestoreUnderEveryGrant(t *testing.T) {
+	t.Parallel()
+
+	grants := map[string]*store.Grant{
+		"full write":          controlGrant(),
+		"read_only":           controlGrant(store.ControlReadOnly),
+		"block_ddl":           controlGrant(store.ControlBlockDDL),
+		"read_only+block_ddl": controlGrant(store.ControlReadOnly, store.ControlBlockDDL),
+	}
+
+	for name, grant := range grants {
+		for _, stmt := range mssqlAlwaysBlocked {
+			for _, sql := range mssqlStatementForms(stmt) {
+				t.Run(name+"/"+sql, func(t *testing.T) {
+					t.Parallel()
+
+					require.ErrorIs(t, validateMSSQLWithDynamic(sql, grant), ErrMSSQLPatternBlocked)
+				})
+			}
+		}
+	}
+}
+
+func TestValidateMSSQLBatch_UnclassifiedWriteKeywordsAsReads(t *testing.T) {
+	t.Parallel()
+
+	for _, sql := range []string{
+		"SELECT [deny], [backup] FROM t",
+		"SELECT 'RESTORE DATABASE x' AS note",
+		"SELECT 1 -- BACKUP DATABASE x",
+		"SELECT disable, [trigger] FROM t",
+		"SELECT enable FROM t WHERE disable = 1",
+		"SELECT t.backup, @restore FROM t",
+	} {
+		for _, grant := range []*store.Grant{
+			controlGrant(),
+			controlGrant(store.ControlReadOnly),
+			controlGrant(store.ControlBlockDDL),
+			controlGrant(store.ControlReadOnly, store.ControlBlockDDL),
+		} {
+			require.NoError(t, validateMSSQLWithDynamic(sql, grant), sql)
+		}
+	}
+}
+
+func TestValidateMSSQLBatch_FullWriteAllowsUnclassifiedWrites(t *testing.T) {
+	t.Parallel()
+
+	for _, stmt := range mssqlUnclassifiedWrites {
+		for _, sql := range mssqlStatementForms(stmt) {
+			require.NoError(t, validateMSSQLWithDynamic(sql, controlGrant()), sql)
+		}
+	}
+}
+
+func TestMSSQLBatchTogglesTrigger_UnterminatedFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, mssqlBatchTogglesTrigger("SELECT 'open"))
+	require.True(t, mssqlBatchTogglesTrigger("SELECT [open"))
+	require.False(t, mssqlBatchTogglesTrigger("SELECT disable [trigger]"))
+}
+
+// An open literal under a full-write grant is the server's syntax error, not
+// a blocked statement: the always-on scan does not fail closed.
+func TestValidateMSSQLBatch_OpenLiteralFullWriteAllowed(t *testing.T) {
+	t.Parallel()
+
+	require.NoError(t, ValidateMSSQLBatch("SELECT 'open", controlGrant()))
+	require.NoError(t, ValidateMSSQLBatch("SELECT [open", controlGrant()))
 }
