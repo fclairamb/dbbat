@@ -947,11 +947,19 @@ func TestQueryChainStampSurvivesRetentionTruncatingThePrefix(t *testing.T) {
 	store := setupTestStore(t)
 	ctx := context.Background()
 
+	// A retention window the session began before: only then can the sweep
+	// account for its missing prefix.
+	store.queryRetention = 24 * time.Hour
+
 	conn, queries := createChainTestConnection(t, ctx, store, "stamp_truncated", 4)
 
 	require.NoError(t, store.CloseConnection(ctx, conn.UID))
 
 	_, err := store.db.ExecContext(ctx,
+		`UPDATE connections SET connected_at = NOW() - INTERVAL '30 days' WHERE uid = ?`, conn.UID)
+	require.NoError(t, err)
+
+	_, err = store.db.ExecContext(ctx,
 		`DELETE FROM queries WHERE uid IN (?, ?)`, queries[0].UID, queries[1].UID)
 	require.NoError(t, err)
 
@@ -969,6 +977,169 @@ func TestQueryChainStampSurvivesRetentionTruncatingThePrefix(t *testing.T) {
 	result, err = store.VerifyQueryChain(ctx, conn.UID)
 	require.NoError(t, err)
 	require.NotNil(t, result.Break, "a trailing deletion must still be caught on a truncated chain")
+}
+
+// TestQueryChainPrefixDeletedWithoutRetentionIsABreak is the gap a truncated
+// prefix used to leave: with no retention window (the default), nothing
+// legitimately deletes statements, so a session missing its first statements
+// was tampered with, even though the survivors still chain and the stamp still
+// seals the tail.
+func TestQueryChainPrefixDeletedWithoutRetentionIsABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	conn, queries := createChainTestConnection(t, ctx, store, "prefix_no_retention", 4)
+
+	require.NoError(t, store.CloseConnection(ctx, conn.UID))
+
+	_, err := store.db.ExecContext(ctx,
+		`DELETE FROM queries WHERE uid IN (?, ?)`, queries[0].UID, queries[1].UID)
+	require.NoError(t, err)
+
+	result, err := store.VerifyQueryChain(ctx, conn.UID)
+	require.NoError(t, err)
+	require.NotNil(t, result.Break, "a deleted prefix with no retention is tampering")
+	require.Contains(t, result.Break.Reason, "first 2 statements are missing")
+	require.Contains(t, result.Break.Reason, "no retention window applies")
+	require.False(t, result.TruncatedPrefix, "a break is not counted as a retention-truncated prefix")
+
+	all, err := store.VerifyQueryChains(ctx, nil)
+	require.NoError(t, err)
+	require.False(t, all.OK())
+	require.Equal(t, int64(0), all.Truncated)
+}
+
+// TestQueryChainPrefixDeletedInsideTheRetentionWindowIsABreak keeps the
+// excuse from becoming a blanket one where a retention is set: a session that
+// began after the cutoff cannot have had a single statement reaped.
+func TestQueryChainPrefixDeletedInsideTheRetentionWindowIsABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	store.queryRetention = 30 * 24 * time.Hour
+
+	conn, queries := createChainTestConnection(t, ctx, store, "prefix_in_window", 4)
+
+	require.NoError(t, store.CloseConnection(ctx, conn.UID))
+
+	_, err := store.db.ExecContext(ctx,
+		`DELETE FROM queries WHERE uid IN (?, ?)`, queries[0].UID, queries[1].UID)
+	require.NoError(t, err)
+
+	result, err := store.VerifyQueryChain(ctx, conn.UID)
+	require.NoError(t, err)
+	require.NotNil(t, result.Break, "a session too young for the sweep cannot blame it")
+	require.Contains(t, result.Break.Reason, "inside the 720h0m0s retention window")
+	require.False(t, result.TruncatedPrefix)
+}
+
+// TestQueryChainPrefixReapedByTheSweepIsNotABreak is the positive control: the
+// real sweep removing the oldest statements of a session that began before the
+// cutoff still verifies, counted as a truncated prefix.
+func TestQueryChainPrefixReapedByTheSweepIsNotABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	store.queryRetention = 24 * time.Hour
+
+	conn, queries := createChainTestConnection(t, ctx, store, "prefix_swept", 4)
+
+	require.NoError(t, store.CloseConnection(ctx, conn.UID))
+
+	_, err := store.db.ExecContext(ctx,
+		`UPDATE connections SET connected_at = NOW() - INTERVAL '30 days' WHERE uid = ?`, conn.UID)
+	require.NoError(t, err)
+
+	_, err = store.db.ExecContext(ctx,
+		`UPDATE queries SET executed_at = NOW() - INTERVAL '30 days' WHERE uid IN (?, ?)`,
+		queries[0].UID, queries[1].UID)
+	require.NoError(t, err)
+
+	swept, err := store.CleanupOldQueryRows(ctx, 24*time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), swept.Queries)
+
+	result, err := store.VerifyQueryChain(ctx, conn.UID)
+	require.NoError(t, err)
+	require.Nil(t, result.Break, "a swept prefix is housekeeping: %v", result.Break)
+	require.True(t, result.TruncatedPrefix)
+	require.Equal(t, int64(2), result.Verified)
+
+	all, err := store.VerifyQueryChains(ctx, nil)
+	require.NoError(t, err)
+	require.True(t, all.OK(), "%v", all.Break)
+	require.Equal(t, int64(1), all.Truncated)
+}
+
+// TestQueryChainOfAMissingConnectionIsNotABreak pins the scoped walk of a
+// connection whose row is gone: retention removes whole sessions, so there is
+// nothing to compare against and nothing to report.
+func TestQueryChainOfAMissingConnectionIsNotABreak(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	result, err := store.VerifyQueryChain(ctx, uuid.New())
+	require.NoError(t, err)
+	require.Nil(t, result.Break)
+	require.Equal(t, int64(0), result.Verified)
+}
+
+// TestQueryChainOrphanedPrefixKeepsTheRetentionExcuse covers the shape the
+// foreign key normally makes impossible: statements whose connection row is
+// gone. With no session to judge the gap against, the walk keeps the
+// historical excuse rather than inventing a verdict.
+func TestQueryChainOrphanedPrefixKeepsTheRetentionExcuse(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+	ctx := context.Background()
+
+	conn, queries := createChainTestConnection(t, ctx, store, "prefix_orphan", 3)
+
+	tx, err := store.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `SET LOCAL session_replication_role = replica`)
+	require.NoError(t, err)
+
+	_, err = tx.ExecContext(ctx, `DELETE FROM queries WHERE uid = ?`, queries[0].UID)
+	require.NoError(t, err)
+
+	_, err = tx.ExecContext(ctx, `DELETE FROM connections WHERE uid = ?`, conn.UID)
+	require.NoError(t, err)
+
+	require.NoError(t, tx.Commit())
+
+	result, err := store.VerifyQueryChain(ctx, conn.UID)
+	require.NoError(t, err)
+	require.Nil(t, result.Break, "%v", result.Break)
+	require.True(t, result.TruncatedPrefix)
+	require.Equal(t, int64(2), result.Verified)
+}
+
+// TestQueryChainVerifyReportsAConnectionReadError makes a failure to read the
+// connection row an error, never a verdict.
+func TestQueryChainVerifyReportsAConnectionReadError(t *testing.T) {
+	t.Parallel()
+
+	store := setupTestStore(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := store.VerifyQueryChain(ctx, uuid.New())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "failed to read the connection chain head")
 }
 
 // TestQueryChainRetentionKeepsOtherConnectionsVerifiable is the property that
@@ -1013,11 +1184,18 @@ func TestQueryChainRetentionPrefixIsNotABreak(t *testing.T) {
 	store := setupTestStore(t)
 	ctx := context.Background()
 
+	store.queryRetention = 24 * time.Hour
+
 	conn, queries := createChainTestConnection(t, ctx, store, "prefix", 4)
+
+	// A long-lived session: it began before the retention cutoff.
+	_, err := store.db.ExecContext(ctx,
+		`UPDATE connections SET connected_at = NOW() - INTERVAL '30 days' WHERE uid = ?`, conn.UID)
+	require.NoError(t, err)
 
 	// Age the two oldest statements; the connection stays open, so only the
 	// query-level sweep touches them.
-	_, err := store.db.ExecContext(ctx,
+	_, err = store.db.ExecContext(ctx,
 		`UPDATE queries SET executed_at = NOW() - INTERVAL '30 days' WHERE uid IN (?, ?)`,
 		queries[0].UID, queries[1].UID)
 	require.NoError(t, err)
@@ -2590,9 +2768,15 @@ func TestQueryChainRefreshSurvivesRetentionReapingTheStampedStatement(t *testing
 	store := setupTestStore(t)
 	ctx := context.Background()
 
+	store.queryRetention = 24 * time.Hour
+
 	conn, queries := createChainTestConnection(t, ctx, store, "refresh_reaped", 2)
 
-	_, err := store.RefreshOpenChainStamps(ctx)
+	_, err := store.db.ExecContext(ctx,
+		`UPDATE connections SET connected_at = NOW() - INTERVAL '30 days' WHERE uid = ?`, conn.UID)
+	require.NoError(t, err)
+
+	_, err = store.RefreshOpenChainStamps(ctx)
 	require.NoError(t, err)
 
 	appendChainStatements(t, ctx, store, conn.UID, 2)

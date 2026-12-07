@@ -124,10 +124,17 @@ Failed login attempts are rate-limited with exponential backoff:
 
 The backoff is counted per **username and source address** together, so failures from one address
 back off that address only: a stranger who knows a username (`admin` always exists) cannot keep the
-account locked out for its owner. Two more limits sit on top:
+account locked out for its owner. Three more limits sit on top:
 
-- `POST /auth/login` and `PUT /auth/password` are rate limited per address before any credential is
-  checked (the anonymous limit, `DBB_RATE_LIMIT_*`), against spraying many usernames from one source.
+- A failure budget of **20 failed password checks per source address in any 2 minutes**, whatever
+  the usernames, against spraying one password over many accounts from one source. Past it the
+  address is refused for every username, before the password is checked, until its oldest failure
+  leaves the window. It covers every place that checks a dbbat password: `POST /auth/login`, both
+  password-change routes, HTTP Basic Auth and the database listeners. Only failures count, so a
+  client that authenticates correctly on every request is never slowed down, and a correct login
+  does not clear it.
+- `POST /auth/login`, `PUT /auth/password` and `PUT /users/:uid/password` are also rate limited per
+  address before any credential is checked (the anonymous limit, `DBB_RATE_LIMIT_*`).
 - A coarse ceiling of **100 failures per hour per username**, from all addresses together, turns
   every further wrong password for that username into a `429`, from any address, until the hour is
   over. It is a backstop against guessing spread over many addresses, not a lockout: the password is

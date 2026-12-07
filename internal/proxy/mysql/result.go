@@ -11,63 +11,100 @@ import (
 	"github.com/fclairamb/dbbat/internal/store"
 )
 
-// captureRows walks an upstream MySQL result and serializes its rows as JSON
-// arrays for storage in query_rows. Returns the captured rows, the cumulative
-// JSON byte size, and a `truncated` flag if any limit was hit.
+// rowCapture serializes the rows of one result as JSON arrays for storage in
+// query_rows, one row at a time as the result is relayed, and stops at the
+// storage limits (DBB_QUERY_STORAGE_MAX_RESULT_ROWS / _BYTES). Those bound what
+// is stored; what is relayed is never held whole (see resultStream).
 //
-// Both COM_QUERY (text protocol) and COM_STMT_EXECUTE (binary protocol) flow
-// through here — go-mysql's *mysql.Result presents both as a Resultset with
-// already-decoded FieldValue entries, so the same code captures rows from
-// either path. (The Phase 3 spec assumed text-only; the high-level Handler
-// API gives us binary-protocol capture for free.)
-func (h *handler) captureRows(result *gomysql.Result) ([]store.QueryRow, int64, bool) {
-	if result == nil || result.Resultset == nil || len(result.Values) == 0 {
-		return nil, 0, false
+// Both COM_QUERY (text protocol) and COM_STMT_EXECUTE (binary protocol) rows
+// arrive here as decoded FieldValue entries, so the same code captures rows
+// from either path.
+type rowCapture struct {
+	h       *handler
+	enabled bool
+	maxRows int
+	maxSize int64
+
+	rows      []store.QueryRow
+	seen      int
+	size      int64
+	truncated bool
+}
+
+// newRowCapture returns the capture for one statement, disabled when result
+// storage is off or the session has no server (unit tests).
+func (h *handler) newRowCapture() rowCapture {
+	c := rowCapture{h: h}
+
+	if h.session.server == nil {
+		return c
 	}
 
 	q := h.session.server.queryStorage
-	if !q.StoreResults {
-		return nil, 0, false
+	c.enabled = q.StoreResults
+	c.maxRows = q.MaxResultRows
+	c.maxSize = q.MaxResultBytes
+
+	return c
+}
+
+// wants reports whether the next row would be stored, so a row that would
+// not is never decoded for it.
+func (c *rowCapture) wants() bool {
+	return c.enabled && !c.truncated
+}
+
+// add stores one row, or marks the capture truncated when a limit is hit.
+func (c *rowCapture) add(fields []*gomysql.Field, row []gomysql.FieldValue) {
+	if !c.wants() {
+		return
 	}
 
-	rs := result.Resultset
-	rows := make([]store.QueryRow, 0, len(rs.Values))
+	rowIdx := c.seen
+	c.seen++
 
-	var totalBytes int64
+	if c.maxRows > 0 && rowIdx >= c.maxRows {
+		c.truncated = true
 
-	var truncated bool
-
-	for rowIdx, row := range rs.Values {
-		if q.MaxResultRows > 0 && rowIdx >= q.MaxResultRows {
-			truncated = true
-
-			break
-		}
-
-		rowJSON, err := encodeRow(rs.Fields, row)
-		if err != nil {
-			h.session.logger.WarnContext(h.session.ctx, "row encode failed; skipping",
-				slog.Int("row", rowIdx), slog.Any("error", err))
-
-			continue
-		}
-
-		size := int64(len(rowJSON))
-		if q.MaxResultBytes > 0 && totalBytes+size > q.MaxResultBytes {
-			truncated = true
-
-			break
-		}
-
-		rows = append(rows, store.QueryRow{
-			RowNumber:    rowIdx + 1,
-			RowData:      rowJSON,
-			RowSizeBytes: size,
-		})
-		totalBytes += size
+		return
 	}
 
-	return rows, totalBytes, truncated
+	rowJSON, err := encodeRow(fields, row)
+	if err != nil {
+		c.h.session.logger.WarnContext(c.h.session.ctx, "row encode failed; skipping",
+			slog.Int("row", rowIdx), slog.Any("error", err))
+
+		return
+	}
+
+	size := int64(len(rowJSON))
+	if c.maxSize > 0 && c.size+size > c.maxSize {
+		c.truncated = true
+
+		return
+	}
+
+	c.rows = append(c.rows, store.QueryRow{
+		RowNumber:    rowIdx + 1,
+		RowData:      rowJSON,
+		RowSizeBytes: size,
+	})
+	c.size += size
+}
+
+// skip accounts for a row that could not be decoded for capture: it keeps its
+// row number, as a row that fails to encode does.
+func (c *rowCapture) skip(err error) {
+	if c.maxRows > 0 && c.seen >= c.maxRows {
+		c.truncated = true
+
+		return
+	}
+
+	c.h.session.logger.WarnContext(c.h.session.ctx, "row decode failed; skipping",
+		slog.Int("row", c.seen), slog.Any("error", err))
+
+	c.seen++
 }
 
 // encodeRow serializes a single MySQL result row to a JSON array, applying

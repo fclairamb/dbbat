@@ -65,12 +65,12 @@ func TestQueryTag_RecordsTheClientText(t *testing.T) {
 
 	var sawUpstream string
 
-	_, err := hnd.runIntercepted("SELECT 1", nil, func() (*gomysql.Result, error) {
+	_, err := hnd.runIntercepted("SELECT 1", nil, bufferedExec(func() (*gomysql.Result, error) {
 		// Exactly what HandleQuery's closure does.
 		sawUpstream = hnd.upstreamText("SELECT 1")
 
 		return &gomysql.Result{}, nil
-	})
+	}))
 	require.NoError(t, err)
 
 	assert.Equal(t, querytagPrefix+"SELECT 1", sawUpstream)
@@ -102,11 +102,11 @@ func TestQueryTag_ControlsAreIdenticalWithTagging(t *testing.T) {
 				hnd := taggedHandler(tagging, tt.controls)
 				execRan := false
 
-				_, err := hnd.runIntercepted(tt.sql, nil, func() (*gomysql.Result, error) {
+				_, err := hnd.runIntercepted(tt.sql, nil, bufferedExec(func() (*gomysql.Result, error) {
 					execRan = true
 
 					return &gomysql.Result{}, nil
-				})
+				}))
 
 				assert.False(t, execRan, "a refused statement must never reach the upstream")
 

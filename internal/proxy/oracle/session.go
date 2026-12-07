@@ -2758,6 +2758,13 @@ func (s *session) gateUnnameableStatement(ttcPayload []byte, sql string) bool {
 	_ = s.book(func() error {
 		s.tracker.pendingQuery = &pendingOracleQuery{cursor: cursor, startTime: time.Now()}
 
+		// Arm the statement-timeout clock, as every named path does. On Oracle
+		// the watchdog is the whole enforcement, and the flushPendingQuery in
+		// the pre-flight above stopped the clock when it completed the previous
+		// statement. startTime is stamped after the approval hold, so hold time
+		// is not charged against the limit.
+		s.refreshStatementClock()
+
 		// An approval hold already inserted the row; reuse it rather than
 		// writing a second one for the same statement.
 		if approvalUID != uuid.Nil {

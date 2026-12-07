@@ -242,7 +242,9 @@ them nothing is matched, and it is forwarded and logged as sent.
 
 `block_ddl` has no server-side pin: it is dbbat's own check on the statement
 text, which refuses a statement whose first keyword is `CREATE`, `ALTER`,
-`DROP`, `TRUNCATE` or `COMMENT` (`ErrDDLNotPermitted`), and a
+`DROP`, `TRUNCATE`, `COMMENT`, `IMPORT` (`IMPORT FOREIGN SCHEMA`), `SECURITY`
+(`SECURITY LABEL`) or `REASSIGN` (`REASSIGN OWNED`) (`ErrDDLNotPermitted`),
+in any statement of a batch, and a
 `SELECT … INTO <table>` anywhere in the text — it creates a table, and its
 first keyword is `SELECT`. The INTO is read outside literals, quoted
 identifiers and dollar-quoted bodies, after any comment, and only when it

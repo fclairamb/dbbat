@@ -28,6 +28,8 @@ import (
 type Session struct {
 	server     *Server
 	clientConn net.Conn
+	// clientLatch is clientConn's outer layer; see clientWriteLatch.
+	clientLatch *clientWriteLatch
 
 	// Populated as the handshake progresses.
 	user         *store.User
@@ -74,10 +76,10 @@ type Session struct {
 	// handshake/auth bytes, which is the right place for them.
 	lastBytesSnapshot int64
 
-	// guard enforces the grant's time-window and bandwidth limits. The
-	// go-mysql library owns the wire and buffers whole results, so mid-stream
-	// enforcement runs entirely through the watchdog (onLimitViolation), which
-	// force-closes both conns.
+	// guard enforces the grant's time-window and bandwidth limits, through
+	// the watchdog (onLimitViolation) and on every row of a streamed result
+	// (resultStream.onRow). Both force-close the conns: go-mysql owns the
+	// wire, so there is no message boundary at which to inject an error frame.
 	guard *shared.LimitGuard
 
 	// statementLimit is this session's resolved value (0 = no limit), stamped
@@ -183,10 +185,13 @@ func newSession(clientConn net.Conn, server *Server) *Session {
 	watched := shared.NewWatchedConn(clientConn)
 	_ = shared.EnableClientKeepAlive(clientConn)
 
+	latch := newClientWriteLatch(shared.NewCountingConn(watched, bytesFromClient, bytesToClient))
+
 	return &Session{
 		server:          server,
 		watched:         watched,
-		clientConn:      shared.NewCountingConn(watched, bytesFromClient, bytesToClient),
+		clientConn:      latch,
+		clientLatch:     latch,
 		bytesFromClient: bytesFromClient,
 		bytesToClient:   bytesToClient,
 		logger:          server.logger,
@@ -290,9 +295,8 @@ func (s *Session) Run() error {
 	defer s.closeDump()
 
 	// Run a watchdog that tears the session down the moment a time/bandwidth
-	// limit is crossed. The go-mysql library owns the wire and buffers whole
-	// results, so there is no message boundary at which to inject a clean error
-	// frame — force-closing the conns (in onLimitViolation) is the enforcement
+	// limit is crossed. The go-mysql library owns the wire, so there is no
+	// message boundary at which to inject a clean error frame — force-closing the conns (in onLimitViolation) is the enforcement
 	// mechanism. Canceled when the command loop exits so no goroutine leaks.
 	//
 	// The conn references are captured into locals so the watchdog goroutine
@@ -304,24 +308,22 @@ func (s *Session) Run() error {
 	// The watchdog closes the upstream *socket*, not the go-mysql client: its
 	// Close also resets the packet sequence, which races the command that is
 	// mid-write when the watchdog fires.
-	var upstreamConn io.Closer
-	if s.upstreamConn != nil && s.upstreamConn.Conn != nil && s.upstreamConn.Conn.Conn != nil {
-		upstreamConn = s.upstreamConn.Conn.Conn
-	}
+	upstreamConn := s.upstreamSocket()
 
 	clientConn := s.clientConn
 
 	// Guarded because it is a goroutine of its own: the recover on
 	// handleConnection sits elsewhere and catches nothing raised here, and Go
-	// ends the process on an unrecovered panic in any goroutine. Unlike the other
-	// four protocols, MySQL has no second guarded site — go-mysql owns the wire
-	// and commandLoop runs synchronously on the connection's own goroutine, under
-	// that recover, so there are no relay goroutines to wrap.
+	// ends the process on an unrecovered panic in any goroutine. commandLoop
+	// runs synchronously on the connection's own goroutine, under that recover;
+	// the only other goroutine is a streamed result's upstream reader, guarded
+	// in relay.
 	//
 	// RunWatchdog, not RunGuarded, and here more than anywhere: this watchdog is
-	// the *entire* enforcement path. go-mysql buffers whole results, so there is
-	// no mid-stream checkpoint to fall back on — a watchdog that merely survived
-	// its own panic would leave the session with no expiry, no byte quota and no
+	// the enforcement path between statements and on a statement that returns
+	// no rows. The per-row check of a streamed result only runs while rows
+	// arrive — a watchdog that merely survived its own panic would leave an
+	// idle or long-running session with no expiry, no byte quota and no
 	// revocation check whatsoever. The teardown closes both conns, which is
 	// exactly how onLimitViolation enforces.
 	go safe.RunWatchdog(watchCtx, s.logger, goroutineNameWatchdog, func() {
@@ -340,12 +342,24 @@ func (s *Session) Run() error {
 	return s.commandLoop()
 }
 
+// upstreamSocket returns the upstream's raw socket, or nil when there is none.
+// The watchdog and a streamed result close the socket rather than the go-mysql
+// client: its Close also resets the packet sequence, which races the command
+// that is mid-write.
+func (s *Session) upstreamSocket() io.Closer {
+	if s.upstreamConn == nil || s.upstreamConn.Conn == nil || s.upstreamConn.Conn.Conn == nil {
+		return nil
+	}
+
+	return s.upstreamConn.Conn.Conn
+}
+
 // onLimitViolation is invoked by the limit watchdog when a time/bandwidth limit
 // is crossed mid-query. It force-closes both conns: closing the upstream
-// unblocks a long-running Execute (the go-mysql client aborts its result read
+// unblocks a long-running statement (the go-mysql client aborts its result read
 // and returns an error, surfaced to the client as an ERR packet); closing the
-// client ends the command loop. The go-mysql library owns the wire and buffers
-// whole results, so there is no message boundary at which to inject a clean
+// client ends the command loop. The go-mysql library owns the wire, so there is
+// no message boundary at which to inject a clean
 // error frame — force-closing the conns is the enforcement mechanism, mirroring
 // the PostgreSQL/Oracle onLimitViolation methods.
 //
@@ -406,8 +420,7 @@ func (s *Session) recordedTermination() store.Termination {
 }
 
 // closeSessionConns force-closes both conns, which is the enforcement mechanism
-// on this protocol: go-mysql owns the wire and buffers whole results, so there
-// is no message boundary at which to inject a clean error frame. Split out of
+// on this protocol: go-mysql owns the wire, so there is no message boundary at which to inject a clean error frame. Split out of
 // onLimitViolation so the watchdog's panic guard can perform the same teardown
 // without re-entering whatever panicked.
 //

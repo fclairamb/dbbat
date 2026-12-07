@@ -88,8 +88,21 @@ type preparedStatement struct {
 }
 
 // portalState tracks a portal with its bound parameters.
+//
+// The server binds a portal to its statement's plan at Bind and keeps it until
+// the portal is closed: re-Parsing or closing the statement afterwards does not
+// change what an Execute of the portal runs. So the statement is snapshotted
+// here, at Bind, and Execute reads the snapshot, never preparedStatements.
 type portalState struct {
-	stmtName      string
+	stmtName string
+	// sql is the client's text of the statement the portal was bound from,
+	// as it was at Bind.
+	sql string
+	// stmt is the statement the portal was bound from, nil when the Bind named
+	// a statement dbbat did not know (stmtUnknown). Kept to tell whether the
+	// name still means the same statement at Execute (see stmtColumns).
+	stmt          *preparedStatement
+	stmtUnknown   bool
 	parameters    *store.QueryParameters
 	resultFormats []int16
 }

@@ -39,6 +39,11 @@ files) and `no_tmp_dir` (atomic writes on the same file system), and removes the
 `server=` and `date=` directories it empties, so the directory holds nothing but
 the `.parquet` files.
 
+The archive holds captured result rows, so it is private: objects are written
+`0600` and the directories dbbat creates `0700` (`dir_file_mode=0700`; an explicit
+`dir_file_mode` in the URL wins). A base directory that already exists keeps its
+mode: dbbat logs a WARN at startup when it is group- or world-accessible.
+
 ## Layout
 
 ```

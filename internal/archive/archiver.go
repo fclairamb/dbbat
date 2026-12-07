@@ -75,7 +75,7 @@ func Open(ctx context.Context, url string, dataStore *store.Store, logger *slog.
 		return nil, nil //nolint:nilnil // nil archiver is the documented "disabled" value
 	}
 
-	b, err := bucket.Open(ctx, withFileOptions(url))
+	b, err := bucket.Open(ctx, withSkipMetadata(url))
 	if err != nil {
 		return nil, fmt.Errorf("open archive bucket: %w", err)
 	}
@@ -83,6 +83,8 @@ func Open(ctx context.Context, url string, dataStore *store.Store, logger *slog.
 	if logger == nil {
 		logger = slog.Default()
 	}
+
+	bucket.WarnIfPermissive(ctx, url, "archive bucket", logger)
 
 	a := &Archiver{store: dataStore, bucket: b, logger: logger}
 
@@ -93,30 +95,19 @@ func Open(ctx context.Context, url string, dataStore *store.Store, logger *slog.
 	return a, nil
 }
 
-// withFileOptions adds the options an archive directory needs so it holds
-// nothing but the .parquet files: no sidecar .attrs file (the hash that matters
-// is sealed in the audit chain) and atomic writes on the same file system
-// (written as <name>.<hex>.tmp in its final directory, then renamed).
-func withFileOptions(raw string) string {
-	if !strings.HasPrefix(raw, "file://") {
+// withSkipMetadata keeps an archive directory holding nothing but the .parquet
+// files: no sidecar .attrs file (the hash that matters is sealed in the audit
+// chain). bucket.Open adds the private modes and the same-directory staging.
+func withSkipMetadata(raw string) string {
+	if !strings.HasPrefix(raw, "file://") || strings.Contains(raw, "metadata=") {
 		return raw
 	}
 
-	sep := "?"
 	if strings.Contains(raw, "?") {
-		sep = "&"
+		return raw + "&metadata=skip"
 	}
 
-	if !strings.Contains(raw, "metadata=") {
-		raw += sep + "metadata=skip"
-		sep = "&"
-	}
-
-	if !strings.Contains(raw, "no_tmp_dir=") {
-		raw += sep + "no_tmp_dir=true"
-	}
-
-	return raw
+	return raw + "?metadata=skip"
 }
 
 // Bucket exposes the bucket for readers.
@@ -269,7 +260,7 @@ func (a *Archiver) ArchiveConnection(ctx context.Context, cand store.ArchiveCand
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	bw, err := a.bucket.NewWriter(wctx, key, &blob.WriterOptions{ContentType: "application/vnd.apache.parquet"})
+	bw, err := a.bucket.NewWriter(wctx, key, bucket.PrivateWriterOptions("application/vnd.apache.parquet"))
 	if err != nil {
 		return seal, fmt.Errorf("open archive object: %w", err)
 	}

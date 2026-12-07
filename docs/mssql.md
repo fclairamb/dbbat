@@ -591,6 +591,23 @@ left to the grant controls (refused under `read_only` and `block_ddl`, allowed
 under full write). The LOGIN7 change-password field is refused at login
 (`Login7.Validate`). Not covered: the deprecated `sp_password` procedure.
 
+### `BACKUP` and `RESTORE` are refused whatever the grant
+
+`RESTORE DATABASE … WITH REPLACE` swaps out the database a grant is scoped to,
+and `BACKUP DATABASE … TO DISK/URL` copies a whole database (any database of
+the instance, by name, with no `USE` for the switch guard to see) to a place the
+server writes to: the data never crosses dbbat, so no byte quota counts it and
+nothing captures it. `shared.ValidateMSSQLBatch` therefore refuses both keywords
+anywhere in the batch under **every** grant, full write included, with
+`shared.ErrMSSQLPatternBlocked` (the `mssqlBlockedPatterns` list, SQL Server's
+counterpart of Oracle's and MySQL's always-blocked lists). It is the
+write/DDL keyword scan, so literals, comments, bracketed identifiers and
+variables naming them stay reads, and it runs on every dynamic payload
+(`EXEC('BACKUP …')`, `sp_executesql N'RESTORE …'`). Unlike the grant controls it
+does not fail closed on a literal left open: under a full-write grant that is the
+server's syntax error to report. Both keywords are also in the `read_only` list,
+and `RESTORE` in the `block_ddl` one.
+
 ### `USE <db>`, and what is deliberately not enforced next to it
 
 TDS pins nothing. The LOGIN7 database field sets the session's *initial* context,
@@ -825,7 +842,12 @@ INTO counts when the statement owning it at its parenthesis depth is a SELECT
 and its target is not a variable, so `INSERT INTO`, `MERGE INTO`, a DML's
 `OUTPUT … INTO` and `FETCH … INTO @v` keep their classification. `BULK INSERT`
 and `INSERT BULK` load rows, so `read_only` refuses them without `block_copy`
-too. `EXEC <proc>` is **not**
+too. The T-SQL-only statements count too: `read_only` refuses `DENY`
+(the permission write next to `GRANT`/`REVOKE`), `UPDATETEXT` and `WRITETEXT`
+(in-place writes to `text`/`ntext`/`image` columns), and both controls refuse
+`ENABLE TRIGGER` / `DISABLE TRIGGER`, which can switch off an audit trigger.
+`ENABLE` and `DISABLE` are not reserved, so they only count followed by a bare
+`TRIGGER`: `SELECT disable, [trigger] FROM t` stays a read. `EXEC <proc>` is **not**
 refused under `read_only`: drivers and tools send `sp_reset_connection`,
 `sp_executesql` wrappers of plain reads and `sp_describe_first_result_set`, and
 the RPC path cannot tell those from a procedure that writes. A procedure or a

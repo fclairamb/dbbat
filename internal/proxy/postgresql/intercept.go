@@ -450,40 +450,55 @@ func (s *Session) handleBind(msg *pgproto3.Bind) {
 	delete(s.extendedState.portalColumns, msg.DestinationPortal)
 	s.extendedState.mu.Unlock()
 
-	s.extendedState.portals[msg.DestinationPortal] = &portalState{
+	// Snapshot the statement: the portal runs what it was bound to, whatever
+	// the name means by the time the Execute arrives.
+	portal := &portalState{
 		stmtName:      msg.PreparedStatement,
+		stmt:          stmt,
+		stmtUnknown:   stmt == nil,
 		parameters:    params,
 		resultFormats: slices.Clone(msg.ResultFormatCodes),
 	}
+	if stmt != nil {
+		portal.sql = stmt.sql
+	}
+
+	s.extendedState.portals[msg.DestinationPortal] = portal
 }
 
 // handleExecute handles Execute messages (query execution) for Extended Query Protocol.
 func (s *Session) handleExecute(msg *pgproto3.Execute) error {
-	// Resolve the statement first so a refusal below can be recorded against
-	// the SQL the client actually tried to run, rather than an empty row.
+	// Read the statement the portal was bound to (snapshotted at Bind), so a
+	// refusal below is recorded against the SQL the client actually tried to
+	// run, rather than an empty row.
 	portal := s.extendedState.portals[msg.Portal]
 
 	var (
 		sqlText string
 		params  *store.QueryParameters
+		unknown bool
 	)
 
 	if portal != nil {
-		s.extendedState.mu.Lock()
-		stmt := s.extendedState.preparedStatements[portal.stmtName]
-		s.extendedState.mu.Unlock()
-
 		params = portal.parameters
+		sqlText = portal.sql
 
-		if stmt != nil {
-			sqlText = stmt.sql
-		} else {
+		if portal.stmtUnknown {
+			unknown = true
+			sqlText = unknownStatementText(portal.stmtName)
+
 			s.logger.WarnContext(s.ctx, "execute for unknown statement", slog.String("portal", msg.Portal), slog.String("stmt", portal.stmtName))
 		}
 	}
 
 	// Check quotas before executing
 	if err := s.book(func() error {
+		// Fail closed: a statement dbbat cannot name cannot be checked against
+		// the grant's controls nor matched by an approval pattern.
+		if unknown && s.hasStatementControls() {
+			return s.refuse(sqlText, params, ErrUnknownPreparedStatement)
+		}
+
 		if err := s.checkQuotas(); err != nil {
 			return s.refuse(sqlText, params, err)
 		}
@@ -538,7 +553,10 @@ func (s *Session) handleExecute(msg *pgproto3.Execute) error {
 	s.extendedState.mu.Lock()
 	if meta := s.extendedState.portalColumns[msg.Portal]; meta != nil {
 		query.columnNames, query.columnOIDs = meta.names, meta.oids
-	} else if meta := s.extendedState.stmtColumns[portal.stmtName]; meta != nil {
+	} else if meta := s.extendedState.stmtColumns[portal.stmtName]; meta != nil &&
+		portal.stmt != nil && s.extendedState.preparedStatements[portal.stmtName] == portal.stmt {
+		// Only while the name still means the statement the portal was bound
+		// to: a re-Parse or a Close since the Bind voids that description.
 		query.columnNames, query.columnOIDs = meta.names, meta.oids
 	}
 	s.extendedState.mu.Unlock()
@@ -556,6 +574,24 @@ func (s *Session) handleExecute(msg *pgproto3.Execute) error {
 
 		return nil
 	})
+}
+
+// unknownStatementText is what an Execute of a portal bound from a statement
+// dbbat never saw is recorded as: a visible marker rather than an empty row.
+func unknownStatementText(stmtName string) string {
+	return fmt.Sprintf("-- unknown prepared statement %q", stmtName)
+}
+
+// hasStatementControls reports whether the session's grant checks statement
+// text at all: a statement control (read_only, block_ddl, block_copy) or an
+// active approval pattern. Under such a grant, a statement dbbat cannot name is
+// refused rather than forwarded.
+func (s *Session) hasStatementControls() bool {
+	if s.approvalGate.Active() {
+		return true
+	}
+
+	return s.grant != nil && (s.grant.IsReadOnly() || s.grant.ShouldBlockDDL() || s.grant.ShouldBlockCopy())
 }
 
 // handleClose handles Close messages (cleanup) for Extended Query Protocol.

@@ -157,11 +157,29 @@ func TestBlockedParse_DoesNotDoubleRecordOnExecute(t *testing.T) {
 	require.ErrorIs(t, s.handleParse(&pgproto3.Parse{Name: "st", Query: sql}), ErrWriteNotPermitted)
 
 	// The rest of the pipelined batch, as the client sent it.
-	s.handleBind(&pgproto3.Bind{DestinationPortal: "", PreparedStatement: "st"})
-	require.NoError(t, s.handleExecute(&pgproto3.Execute{Portal: ""}))
+	driveRefusedBatchRest(t, s,
+		&pgproto3.Bind{DestinationPortal: "", PreparedStatement: "st"},
+		&pgproto3.Execute{Portal: ""})
 
 	rows := awaitBlockedQueries(t, s, 1)
 	assertBlockedRow(t, rows[0], sql, ErrWriteNotPermitted)
+}
+
+// TestExecuteUnknownStatement_IsRefusedAndPersisted: a portal bound from a
+// statement name dbbat never saw, executed under a read_only grant, is refused
+// (dbbat cannot check what it cannot name) and leaves a queries row naming the
+// statement and the reason.
+func TestExecuteUnknownStatement_IsRefusedAndPersisted(t *testing.T) {
+	t.Parallel()
+
+	dataStore := newCopyTestStore(t)
+	s := newRefusingSession(t, dataStore, []string{store.ControlReadOnly})
+
+	s.handleBind(&pgproto3.Bind{DestinationPortal: "p1", PreparedStatement: "ghost"})
+	require.ErrorIs(t, s.handleExecute(&pgproto3.Execute{Portal: "p1"}), ErrUnknownPreparedStatement)
+
+	rows := awaitBlockedQueries(t, s, 1)
+	assertBlockedRow(t, rows[0], `-- unknown prepared statement "ghost"`, ErrUnknownPreparedStatement)
 }
 
 // TestBlockedStatements_AreOrdinaryChainAppends runs refusals through a store
@@ -201,8 +219,9 @@ func TestBlockedStatements_AreOrdinaryChainAppends(t *testing.T) {
 	// Extended query protocol, with the Bind and Execute the client pipelined
 	// behind the Parse that is about to be refused.
 	require.ErrorIs(t, s.handleParse(&pgproto3.Parse{Name: "st", Query: extendedSQL}), ErrWriteNotPermitted)
-	s.handleBind(&pgproto3.Bind{DestinationPortal: "", PreparedStatement: "st"})
-	require.NoError(t, s.handleExecute(&pgproto3.Execute{Portal: ""}))
+	driveRefusedBatchRest(t, s,
+		&pgproto3.Bind{DestinationPortal: "", PreparedStatement: "st"},
+		&pgproto3.Execute{Portal: ""})
 
 	rows := awaitBlockedQueries(t, s, 2)
 	assertBlockedRow(t, rows[0], extendedSQL, ErrWriteNotPermitted)
@@ -213,6 +232,26 @@ func TestBlockedStatements_AreOrdinaryChainAppends(t *testing.T) {
 	assert.Nil(t, result.Break, "a refusal row must be a valid link in the connection's query chain")
 	assert.False(t, result.TruncatedPrefix, "nothing was retained away; the chain starts at seq 1")
 	assert.Equal(t, int64(2), result.Verified, "both refusals must be sealed into the chain")
+}
+
+// driveRefusedBatchRest feeds the messages a client pipelined behind a refused
+// extended-query message through the same gate the session loop uses: the
+// refusal put the batch in the error state (answerRefusal), so they are
+// discarded instead of reaching the handlers. Before the gate, an Execute of a
+// portal bound from the refused (so unknown) statement would itself be refused
+// under a read_only grant and leave a second row.
+func driveRefusedBatchRest(t *testing.T, s *Session, msgs ...pgproto3.FrontendMessage) {
+	t.Helper()
+
+	s.extendedState.errorUntilSync = true // what answerRefusal does
+
+	for _, msg := range msgs {
+		if s.discardUntilSync(msg) {
+			continue
+		}
+
+		require.NoError(t, s.interceptClientMessage(msg))
+	}
 }
 
 // newChainedTestStore is newCopyTestStore with the tamper-evident chain

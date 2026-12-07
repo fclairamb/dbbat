@@ -274,3 +274,107 @@ func TestAuthFailureTracker_UsernameCeiling(t *testing.T) {
 		}
 	})
 }
+
+// TestAuthFailureTracker_SourceBudget is the regression test for password
+// spraying: one source trying a password against many usernames never tripped
+// the per-(username, source) backoff or the per-username ceiling, which both
+// start afresh for every new username.
+func TestAuthFailureTracker_SourceBudget(t *testing.T) {
+	t.Parallel()
+
+	const sprayer, other = "192.0.2.50", "198.51.100.50"
+
+	t.Run("failures across distinct usernames put the source in backoff", func(t *testing.T) {
+		t.Parallel()
+		tracker := NewAuthFailureTracker()
+
+		for i := 0; i < AuthSourceFailureBudget-1; i++ {
+			tracker.RecordFailure(fmt.Sprintf("sprayed-%d", i), sprayer)
+		}
+
+		if allowed, _ := tracker.CheckRateLimit("fresh-user", sprayer); !allowed {
+			t.Error("one failure short of the budget, a fresh username should be allowed")
+		}
+
+		tracker.RecordFailure("last-sprayed", sprayer)
+
+		allowed, retryAfter := tracker.CheckRateLimit("fresh-user", sprayer)
+		if allowed {
+			t.Error("a source over its failure budget should be refused for a fresh username")
+		}
+		if retryAfter <= 0 || retryAfter > int(AuthSourceFailureWindow.Seconds()) {
+			t.Errorf("retryAfter = %d, want 1-%d", retryAfter, int(AuthSourceFailureWindow.Seconds()))
+		}
+
+		if allowed, retryAfter := tracker.CheckRateLimit("fresh-user", other); !allowed || retryAfter != 0 {
+			t.Errorf("other source: allowed=%v retryAfter=%d, want allowed", allowed, retryAfter)
+		}
+	})
+
+	t.Run("a success does not reset the budget nor another username's count", func(t *testing.T) {
+		t.Parallel()
+		tracker := NewAuthFailureTracker()
+
+		for i := 0; i < 3; i++ {
+			tracker.RecordFailure("bob", sprayer)
+		}
+		for i := 0; i < AuthSourceFailureBudget-3; i++ {
+			tracker.RecordFailure(fmt.Sprintf("sprayed-%d", i), sprayer)
+		}
+
+		tracker.ResetFailures("alice", sprayer)
+
+		if allowed, _ := tracker.CheckRateLimit("alice", sprayer); allowed {
+			t.Error("a success for alice should not clear the source's failure budget")
+		}
+
+		// The per-(username, source) count of bob survives alice's success.
+		tracker.mu.RLock()
+		record := tracker.failures[authFailureKey{username: "bob", ip: sprayer}]
+		tracker.mu.RUnlock()
+		if record == nil || record.count != 3 {
+			t.Errorf("bob's failures from the sprayer = %v, want 3", record)
+		}
+	})
+
+	t.Run("the budget slides: old failures leave the window", func(t *testing.T) {
+		t.Parallel()
+		tracker := NewAuthFailureTracker()
+
+		for i := 0; i < AuthSourceFailureBudget+5; i++ {
+			tracker.RecordFailure(fmt.Sprintf("sprayed-%d", i), sprayer)
+		}
+
+		// Only the budget's worth of timestamps is kept.
+		tracker.mu.Lock()
+		source := tracker.sources[sprayer]
+		if len(source.failures) != AuthSourceFailureBudget {
+			t.Errorf("kept %d failure times, want %d", len(source.failures), AuthSourceFailureBudget)
+		}
+		// Age every failure past the window.
+		for i := range source.failures {
+			source.failures[i] = source.failures[i].Add(-AuthSourceFailureWindow - time.Second)
+		}
+		tracker.mu.Unlock()
+
+		if allowed, retryAfter := tracker.CheckRateLimit("fresh-user", sprayer); !allowed || retryAfter != 0 {
+			t.Errorf("after the window: allowed=%v retryAfter=%d, want allowed", allowed, retryAfter)
+		}
+
+		tracker.sweep(time.Now())
+		if len(tracker.sources) != 0 {
+			t.Errorf("sweep left %d source entries", len(tracker.sources))
+		}
+	})
+
+	t.Run("sweep keeps a source with recent failures", func(t *testing.T) {
+		t.Parallel()
+		tracker := NewAuthFailureTracker()
+
+		tracker.RecordFailure("alice", sprayer)
+		tracker.sweep(time.Now())
+		if len(tracker.sources) != 1 {
+			t.Errorf("sweep left %d source entries, want 1", len(tracker.sources))
+		}
+	})
+}

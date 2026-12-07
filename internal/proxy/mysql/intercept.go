@@ -102,9 +102,7 @@ func (h *handler) namesSessionDatabase(dbName string) bool {
 // the tag exists on the wire to the upstream and nowhere else. Inert unless
 // DBB_QUERY_TAGGING is on.
 func (h *handler) HandleQuery(query string) (*gomysql.Result, error) {
-	return h.runIntercepted(query, nil, func() (*gomysql.Result, error) {
-		return h.session.upstreamConn.Execute(h.upstreamText(query))
-	})
+	return h.runIntercepted(query, nil, textExec(h.session.upstreamConn, h.upstreamText(query)))
 }
 
 // upstreamText is the one place a statement's text differs between what dbbat
@@ -166,8 +164,8 @@ func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 	return stmt.ParamNum(), stmt.ColumnNum(), stmt, nil
 }
 
-// HandleStmtExecute runs a prepared statement against the upstream.
-// Phase 2 logs SQL + parameter values; Phase 3/v2 will capture binary rows.
+// HandleStmtExecute runs a prepared statement against the upstream, logging
+// the SQL and parameter values and capturing the binary rows it returns.
 func (h *handler) HandleStmtExecute(ctx any, query string, args []any) (*gomysql.Result, error) {
 	stmt, ok := upstreamStmt(ctx)
 	if !ok {
@@ -176,9 +174,7 @@ func (h *handler) HandleStmtExecute(ctx any, query string, args []any) (*gomysql
 
 	params := stringifyArgs(args)
 
-	return h.runIntercepted(query, params, func() (*gomysql.Result, error) {
-		return stmt.Execute(args...)
-	})
+	return h.runIntercepted(query, params, stmtExec(stmt, args))
 }
 
 // HandleStmtClose releases the upstream prepared statement.
@@ -205,12 +201,13 @@ func (h *handler) HandleOtherCommand(cmd byte, _ []byte) error {
 }
 
 // runIntercepted is the common path for COM_QUERY and COM_STMT_EXECUTE.
-// It checks quotas, validates the SQL, executes, captures result rows, then
-// records the outcome (single async query log row + StoreQueryRows).
+// It checks quotas, validates the SQL, then relays the upstream's response as
+// it arrives (see resultStream), capturing result rows and recording the
+// outcome (single async query log row + StoreQueryRows) once it is complete.
 func (h *handler) runIntercepted(
 	sql string,
 	params *store.QueryParameters,
-	exec func() (*gomysql.Result, error),
+	exec upstreamExec,
 ) (*gomysql.Result, error) {
 	s := h.session
 
@@ -307,36 +304,9 @@ func (h *handler) runIntercepted(
 
 	s.statementClock.StartAt(start)
 
-	result, err := exec()
-
-	s.statementClock.Stop()
-
-	if err != nil {
-		// A session dbbat tore down reports *why* rather than the socket error
-		// the teardown produced: "connection reset" on the statement that
-		// caused it is the least useful thing the queries page could say.
-		errStr := err.Error()
-		if t := s.recordedTermination(); t.Set() {
-			errStr = t.Message()
-		}
-
-		h.recordQuery(sql, params, start, &errStr)
-
-		return result, err
-	}
-
-	var rowsAffected *int64
-
-	if result != nil && result.AffectedRows > 0 {
-		ra := int64(result.AffectedRows)
-		rowsAffected = &ra
-	}
-
-	capturedRows, _, truncated := h.captureRows(result)
-
-	h.recordQueryWithUID(approvalUID, sql, params, start, capturedRows, truncated, rowsAffected, nil)
-
-	return result, nil
+	// The clock is stopped, and the statement recorded, by the stream once
+	// the upstream's response has been read to its end.
+	return h.relay(sql, params, approvalUID, start, exec)
 }
 
 // checkPreparedSwitch refuses a `PREPARE <name> FROM '<literal>'` whose literal
@@ -731,15 +701,8 @@ func commandName(cmd byte) string {
 }
 
 // upstreamStmt unboxes the *client.Stmt that HandleStmtPrepare stashed.
-func upstreamStmt(ctx any) (interface {
-	Execute(args ...any) (*gomysql.Result, error)
-	Close() error
-}, bool,
-) {
-	stmt, ok := ctx.(interface {
-		Execute(args ...any) (*gomysql.Result, error)
-		Close() error
-	})
+func upstreamStmt(ctx any) (preparedUpstream, bool) {
+	stmt, ok := ctx.(preparedUpstream)
 
 	return stmt, ok
 }
