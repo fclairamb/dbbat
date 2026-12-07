@@ -793,6 +793,96 @@ func TestHandleQuery_BlocksDDL(t *testing.T) {
 			expectErr: ErrCopyNotPermitted,
 		},
 		{
+			name:      "block_ddl blocks IMPORT FOREIGN SCHEMA",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "IMPORT FOREIGN SCHEMA remote FROM SERVER s INTO app",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "block_ddl blocks IMPORT FOREIGN SCHEMA behind a comment",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "/* x */ IMPORT FOREIGN SCHEMA remote FROM SERVER s INTO app",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "block_ddl blocks IMPORT FOREIGN SCHEMA as the second statement",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SELECT 1; IMPORT FOREIGN SCHEMA remote FROM SERVER s INTO app",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "no controls allows IMPORT FOREIGN SCHEMA",
+			controls:  []string{},
+			sql:       "IMPORT FOREIGN SCHEMA remote FROM SERVER s INTO app",
+			expectErr: nil,
+		},
+		{
+			name:      "block_ddl blocks SECURITY LABEL",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SECURITY LABEL ON TABLE t IS 'secret'",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "block_ddl blocks SECURITY LABEL behind a comment",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "/* x */ SECURITY LABEL ON TABLE t IS 'secret'",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "block_ddl blocks SECURITY LABEL as the second statement",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SELECT 1; SECURITY LABEL ON TABLE t IS 'secret'",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "no controls allows SECURITY LABEL",
+			controls:  []string{},
+			sql:       "SECURITY LABEL ON TABLE t IS 'secret'",
+			expectErr: nil,
+		},
+		{
+			name:      "block_ddl blocks REASSIGN OWNED",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "REASSIGN OWNED BY a TO b",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "block_ddl blocks REASSIGN OWNED behind a comment",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "/* x */ REASSIGN OWNED BY a TO b",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "block_ddl blocks REASSIGN OWNED as the second statement",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SELECT 1; REASSIGN OWNED BY a TO b",
+			expectErr: ErrDDLNotPermitted,
+		},
+		{
+			name:      "no controls allows REASSIGN OWNED",
+			controls:  []string{},
+			sql:       "REASSIGN OWNED BY a TO b",
+			expectErr: nil,
+		},
+		{
+			name:      "block_ddl allows security_label column",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SELECT security_label FROM t",
+			expectErr: nil,
+		},
+		{
+			name:      "block_ddl allows IMPORT in a literal",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SELECT 'IMPORT FOREIGN SCHEMA' AS note",
+			expectErr: nil,
+		},
+		{
+			name:      "block_ddl allows reassign column",
+			controls:  []string{store.ControlBlockDDL},
+			sql:       "SELECT reassign FROM t",
+			expectErr: nil,
+		},
+		{
 			name:      "no controls allows DDL",
 			controls:  []string{},
 			sql:       "CREATE TABLE test (id INT)",
@@ -1265,6 +1355,7 @@ func TestHandleExecute_QueuesQuery(t *testing.T) {
 	}
 	s.extendedState.portals[""] = &portalState{
 		stmtName: "",
+		sql:      "SELECT * FROM users WHERE id = $1",
 		parameters: &store.QueryParameters{
 			Values:      []string{"42"},
 			Raw:         []string{"AAAAKg=="},
@@ -1307,7 +1398,7 @@ func TestHandleExecute_QuotaCheck(t *testing.T) {
 		},
 		extendedState: &extendedQueryState{
 			preparedStatements: map[string]*preparedStatement{"": {sql: "SELECT 1"}},
-			portals:            map[string]*portalState{"": {stmtName: ""}},
+			portals:            map[string]*portalState{"": {stmtName: "", sql: "SELECT 1"}},
 		},
 		logger: slog.Default(),
 	}
@@ -1324,7 +1415,7 @@ func newQuotaTestSession(maxQueries int64) *Session {
 	s.ctx = context.Background()
 	s.grant.Definition.MaxQueryCounts = &maxQueries
 	s.extendedState.preparedStatements[""] = &preparedStatement{sql: "SELECT 1"}
-	s.extendedState.portals[""] = &portalState{stmtName: ""}
+	s.extendedState.portals[""] = &portalState{stmtName: "", sql: "SELECT 1"}
 
 	return s
 }
@@ -1861,7 +1952,7 @@ func TestHandleExecute_StartsQueryTracking(t *testing.T) {
 
 	// Set up state
 	s.extendedState.preparedStatements[""] = &preparedStatement{sql: "SELECT 1"}
-	s.extendedState.portals[""] = &portalState{stmtName: ""}
+	s.extendedState.portals[""] = &portalState{stmtName: "", sql: "SELECT 1"}
 
 	err := s.handleExecute(&pgproto3.Execute{Portal: ""})
 	if err != nil {
@@ -2275,8 +2366,8 @@ func TestHandleExecute_ReadOnlyTxEndInPipeline(t *testing.T) {
 				"sel":    {sql: "SELECT 1"},
 			},
 			portals: map[string]*portalState{
-				"pc": {stmtName: "commit"},
-				"ps": {stmtName: "sel"},
+				"pc": {stmtName: "commit", sql: "COMMIT"},
+				"ps": {stmtName: "sel", sql: "SELECT 1"},
 			},
 		},
 	}

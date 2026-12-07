@@ -164,7 +164,7 @@ MariaDB is supported as a distinct protocol value (`mariadb`) alongside `mysql`.
 Three layers, the first one being the backstop:
 
 1. **Server-side pin.** For a `read_only` grant the proxy issues `SET SESSION TRANSACTION READ ONLY` on the upstream session before the client is told it is connected (MySQL 5.6.5+, MariaDB 10.0+). It sets the default of every later transaction, so a write the text checks miss (a function with side effects, a spelling the classifier does not know) is refused by the server. A session that cannot be pinned fails to connect. The statements that would lift it are refused with `ErrReadOnlyPinBypass`: `READ WRITE` anywhere (`START TRANSACTION READ WRITE`, `SET [SESSION] TRANSACTION READ WRITE`) and any `SET` naming `transaction_read_only` or `tx_read_only` (with or without `@@`/scope). `COM_RESET_CONNECTION` and `COM_CHANGE_USER`, which would reset the session variables, are refused as unknown commands. Reading the variable (`SELECT @@tx_read_only`) stays allowed.
-2. **Regex inspection** in the proxy (shared with PG/Oracle): block `INSERT`, `UPDATE`, `DELETE`, `DROP`, `TRUNCATE`, `CREATE`, `ALTER`, `GRANT`, `REVOKE`, `MERGE`, `REPLACE`. Plus MySQL-specific blocks for `LOAD DATA`, `SELECT ... INTO OUTFILE`, `SELECT ... INTO DUMPFILE`. `CALL` is refused under `read_only` (`ErrReadOnlyProcedureCall`): what a procedure does lives in the database, not in the statement.
+2. **Regex inspection** in the proxy (shared with PG/Oracle): block `INSERT`, `UPDATE`, `DELETE`, `DROP`, `TRUNCATE`, `CREATE`, `ALTER`, `GRANT`, `REVOKE`, `MERGE`, `REPLACE`, `IMPORT` (`IMPORT TABLE FROM '…sdi'`, also refused under `block_ddl`: the session pin is not documented to cover it). Plus MySQL-specific blocks for `LOAD DATA`, `SELECT ... INTO OUTFILE`, `SELECT ... INTO DUMPFILE`. `CALL` is refused under `read_only` (`ErrReadOnlyProcedureCall`): what a procedure does lives in the database, not in the statement.
 3. **DBA recommendation** (documented, not enforced): grant the MySQL user used by DBBat read-only privileges (`GRANT SELECT ON db.* TO 'dbbat'@'%'`). This is still the strongest protection.
 
 Not done: a tripwire equivalent to PostgreSQL's (reading the variable back after each statement). MySQL's `SESSION_TRACK_SYSTEM_VARIABLES` can report `transaction_read_only` changes in the OK packet, but go-mysql's client does not expose the session-state info, so it would mean parsing OK packets by hand. Tracked as a possible follow-up, not required while the bypass statements are refused by text.
@@ -320,12 +320,44 @@ Same model as PG/Oracle — every command is logged in the `queries` table with 
 | `COM_PING` | Not logged (keepalive noise) |
 | `COM_QUIT` | Not logged (handled by connection close) |
 
+## Result Streaming
+
+Results are relayed as the upstream sends them, never held whole. `COM_QUERY`
+and `COM_STMT_EXECUTE` read the upstream with go-mysql's
+`ExecuteSelectStreaming`; once the column definitions are in, the handler hands
+go-mysql's server side a `StreamResult`, which writes the header and then each
+row as the upstream reader passes it over, flushing per row
+(`internal/proxy/mysql/stream.go`). At most a handful of rows
+(`streamRowBuffer`) sit between the two sockets, so the proxy's memory per
+statement is a few rows, whatever the size of the result.
+
+- **Text rows** are relayed byte for byte: the reader is told every column is a
+  string, so ZEROFILL padding and the upstream's float formatting are untouched.
+- **Binary rows** are decoded and re-encoded by go-mysql
+  (`EncodeBinaryFieldValue`, built to round-trip what the client decoded). The
+  values are the same; a temporal value may travel in its shortest binary form.
+- **Limits apply mid-result.** The limit guard is checked before every row, as
+  well as by the watchdog, so `max_bytes_transferred`, expiry, revocation and the
+  statement time limit cut a result at the row that crossed them. The session
+  is then torn down (the upstream connection is mid-response and cannot be
+  reused), with the matching `termination_reason`.
+- **Errors mid-result** reach the client as the upstream's ERR packet after the
+  rows already sent, which is how MySQL reports them, and the `queries` row
+  records the error.
+- **A client that stops reading** mid-result ends the upstream read too: the
+  session closes both connections rather than draining the rest.
+- A client asking for a server-side cursor (`CURSOR_TYPE_READ_ONLY`) gets the
+  rows inline, as go-mysql serves any streamed result.
+- The `queries` row is written when the upstream's response has been read, so
+  its `bytes_transferred` may leave out the last buffered rows and the final
+  EOF; they are counted with the next statement, and the session total is exact.
+
 ## Result Row Capture
 
-Result rows from both protocol paths are captured up to `query_storage.max_result_rows` / `max_result_bytes` (same limits as PG):
+Result rows from both protocol paths are captured, as they are relayed, up to `query_storage.max_result_rows` / `max_result_bytes` (same limits as PG). Those limits bound what is *stored*; what is relayed is never buffered (see Result Streaming).
 
-- **Text protocol** (`COM_QUERY`): rows arrive as `[]byte` per column and are encoded as UTF-8 strings or base64'd `$bytes`/`$type` markers for binary blobs.
-- **Binary protocol** (`COM_STMT_EXECUTE`): go-mysql's high-level `Result.Resultset` decodes each column according to its type code before we see it, so the same `captureRows` path serializes both. Numeric columns become JSON numbers, JSON columns are parsed if valid, blobs are base64-marked, everything else is a string.
+- **Text protocol** (`COM_QUERY`): each relayed row is decoded with the real column types, so numeric columns become JSON numbers, and string columns UTF-8 strings or base64'd `$bytes`/`$type` markers for binary blobs.
+- **Binary protocol** (`COM_STMT_EXECUTE`): go-mysql decodes each column according to its type code before we see it, so the same `rowCapture` path serializes both. Numeric columns become JSON numbers, JSON columns are parsed if valid, blobs are base64-marked, everything else is a string.
 
 Rows are stored in the `query_rows` table as JSONB.
 
@@ -349,6 +381,7 @@ If the test fails after a `go.mod` upgrade: either pin go-mysql back, or extend 
 ## Known Limitations
 
 - **Stored procedure multi-result-sets:** only the first result set is captured.
+- **`query_storage` without limits:** with `max_result_rows` and `max_result_bytes` both unset, the rows *stored* for a statement are kept in memory until it completes, as the rows to store always were. The relay itself never buffers a result (see Result Streaming).
 - **`COM_FIELD_LIST`** (deprecated since 5.7) is forwarded but not specially logged.
 - **MariaDB `STMT_BULK_EXECUTE`** is refused (clients need to disable batch rewriting).
 - **`mysql_native_password`** is intentionally not supported — all modern clients negotiate `caching_sha2_password` instead.

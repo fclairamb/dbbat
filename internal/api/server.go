@@ -405,8 +405,14 @@ func (s *Server) setupRouter() *gin.Engine {
 			v1.POST("/slack/interactions", s.handleSlackInteraction)
 		}
 
-		// Password change endpoint uses credential auth from body (not Bearer token)
-		v1.PUT("/users/:uid/password", s.handleChangePassword)
+		// Password change endpoint uses credential auth from body (not Bearer
+		// token). It checks a password without any authentication at the
+		// middleware layer, so it is IP rate limited like its two siblings.
+		if s.rateLimiter != nil {
+			v1.PUT("/users/:uid/password", s.rateLimiter.PreAuthMiddleware(), s.handleChangePassword)
+		} else {
+			v1.PUT("/users/:uid/password", s.handleChangePassword)
+		}
 
 		// All other routes require authentication
 		authenticated := v1.Group("")
@@ -617,6 +623,7 @@ func (s *Server) setupRouter() *gin.Engine {
 			authenticated.PUT("/instance/limits", s.requireAdmin(), s.handleUpdateInstanceLimits)
 			authenticated.PUT("/instance/retention", s.requireAdmin(), s.handleUpdateInstanceRetention)
 			authenticated.PUT("/instance/tagging", s.requireAdmin(), s.handleUpdateInstanceTagging)
+			authenticated.GET("/instance/usage", s.requireAdmin(), s.handleGetInstanceUsage)
 
 			// Model Context Protocol endpoint (Streamable HTTP), for AI
 			// agents. Registered only when enabled: a disabled feature should

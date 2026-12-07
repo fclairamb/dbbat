@@ -432,3 +432,39 @@ func TestUseWithoutAResolvedDatabaseIsRefused(t *testing.T) {
 		s.validate(statement{text: "USE otherdb", enforce: []string{"USE otherdb"}}),
 		ErrDatabaseSwitchBlocked)
 }
+
+// TestUnclassifiedWriteVerbsAreRefusedThroughTheSession runs the T-SQL verbs
+// the controls once missed through the session's own check, dynamic forms
+// included: DENY/UPDATETEXT/WRITETEXT/DISABLE TRIGGER under read_only, BACKUP
+// and RESTORE under every grant.
+func TestUnclassifiedWriteVerbsAreRefusedThroughTheSession(t *testing.T) {
+	t.Parallel()
+
+	readOnly := grantWithControls(store.ControlReadOnly)
+	full := grantWithControls()
+
+	tests := []struct {
+		sql   string
+		grant *store.Grant
+		want  error
+	}{
+		{"DENY SELECT ON t TO public", readOnly, shared.ErrReadOnlyViolation},
+		{"EXEC('DENY SELECT ON t TO public')", readOnly, shared.ErrReadOnlyViolation},
+		{"EXEC sp_executesql N'WRITETEXT t.c @p ''x'''", readOnly, shared.ErrReadOnlyViolation},
+		{"SELECT 1 DISABLE TRIGGER trg ON t", readOnly, shared.ErrReadOnlyViolation},
+		{"BACKUP DATABASE d TO DISK = 'x.bak'", full, shared.ErrMSSQLPatternBlocked},
+		{"EXEC('RESTORE DATABASE d FROM DISK = ''x.bak'' WITH REPLACE')", full, shared.ErrMSSQLPatternBlocked},
+		{"EXEC sp_executesql N'BACKUP DATABASE d TO DISK = ''x.bak'''", full, shared.ErrMSSQLPatternBlocked},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.sql, func(t *testing.T) {
+			t.Parallel()
+
+			s := switchSession(t)
+			s.grant = tc.grant
+
+			require.ErrorIs(t, s.validate(statement{text: tc.sql, enforce: []string{tc.sql}}), tc.want)
+		})
+	}
+}

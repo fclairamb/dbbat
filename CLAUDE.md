@@ -252,6 +252,8 @@ This applies even when the current task is otherwise complete — capture the fo
 | `DBB_APPROVAL_SLACK_DELAY` | How long a hold stays pending before escalating to Slack (default: `30s`; `0` disables) | No |
 | `DBB_APPROVAL_SLACK_SQL` | Include the (truncated) SQL text in the Slack escalation (default: `true`) | No |
 | `DBB_MCP_ENABLED` | Serve the Model Context Protocol endpoint at `POST /api/v1/mcp` for AI agents (default: `true`). API-key authenticated; every agent statement runs through the proxy listener over loopback, so grants, quotas, logging and approval holds apply unchanged. All five protocols are covered; on MongoDB the statement is `<command> <extJSON>` rather than SQL. `false` removes the routes entirely. See `docs/mcp.md` | No |
+| `DBB_I_USE_BUT_DONT_WANT_TO_HELP` | Turns off the anonymous daily usage ping (`internal/usage`, `usage_ping.go`). **On by default** in release builds; off in `test`/`demo` run modes and `dev` builds. A non-boolean value also opts out (never fails open). Read by hand in `config.Load`, no config-file key. The ping sends counts per built-in kind (protocols, roles, controls, tunnel types, identity providers; anything else summed under `other`), versions, host facts and feature switches, never anything typed; `TestUsageReportCarriesNothingTyped` enforces it. Identity and schedule live in the `usage` parameter group; `Store.ClaimUsagePing` is a conditional `UPDATE` on `next_ping_at`, so one replica sends per day. First ping 12h after the identity is created, then every 24h, no retry. Admins read the exact payload at `GET /api/v1/instance/usage`. See `website/docs/configuration/usage-ping.md` | No |
+| `DBB_USAGE_URL` | Receiver of the usage ping (default `https://usage.dbbat.com/v1/dbbat/pings`, served by `github.com/fclairamb/install-pings`) | No |
 
 Note: If no encryption key is provided, one is created at `~/.dbbat/key`.
 
@@ -648,7 +650,8 @@ sentinel, which is what keeps the two apart.
   excused, and an excused session is counted as **emptied by retention**
   (`chains_emptied_by_retention`), a count kept disjoint from
   `chains_with_retention_truncated_prefix` ("lost its oldest statements, some
-  survive") because a `DBB_RETENTION_CONNECTIONS_DELETE_AFTER` longer than the statement
+  survive"; the same before-the-cutoff rule applies to a missing prefix, which
+  is a break otherwise — `checkTruncatedPrefix`) because a `DBB_RETENTION_CONNECTIONS_DELETE_AFTER` longer than the statement
   window puts *every* closed session between the two windows in the emptied
   state by design, and one number would bury the other. The same rule, exported
   as `store.StatementsPastRetention`, is what feeds `statements_retained` on

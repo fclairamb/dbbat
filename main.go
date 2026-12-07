@@ -395,6 +395,8 @@ func runServer(ctx context.Context, flags *cliFlags) error {
 	servers := collectServers(approvalDrain{approvals, logger}, apiServer, proxies.postgres,
 		proxies.oracle, proxies.mysql, proxies.mongo, proxies.mssql,
 		rowWriter, sweeper, oauthPurger, heartbeat, dumpUploader)
+	// Anonymous daily usage ping; off with DBB_I_USE_BUT_DONT_WANT_TO_HELP=true.
+	servers = withUsagePing(ctx, cfg, dataStore, logger, servers)
 
 	return awaitShutdown(ctx, logger, servers...)
 }

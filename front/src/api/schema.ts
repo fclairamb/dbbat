@@ -2299,6 +2299,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/instance/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the anonymous usage ping and its exact payload
+         * @description Admin-only. Returns whether the daily anonymous usage ping is on (and why not), where it goes, its schedule, the outcome of the last attempt and the payload it sends, built by the same code as the ping itself. The payload is returned even when the ping is off, without `installUid`, so an operator can see what they are refusing. Reading it never creates the install identity. Opt out with DBB_I_USE_BUT_DONT_WANT_TO_HELP=true.
+         */
+        get: operations["getInstanceUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mcp": {
         parameters: {
             query?: never;
@@ -4628,6 +4648,32 @@ export interface components {
             /** @description "off" or "user" — Oracle's own per-user statement tag. Empty means the parameter is unset and DBB_QUERY_TAGGING_ORACLE applies. */
             oracle: string;
         };
+        /** @description The anonymous usage ping's state and the exact payload it sends. */
+        InstanceUsage: {
+            enabled: boolean;
+            /**
+             * @description Why the ping is off. Absent when it is on.
+             * @enum {string}
+             */
+            disabled_reason?: "opt_out" | "run_mode" | "dev_build" | "no_url";
+            /** @description Receiver URL (DBB_USAGE_URL). */
+            endpoint: string;
+            /** @example DBB_I_USE_BUT_DONT_WANT_TO_HELP */
+            opt_out_env_var: string;
+            /**
+             * Format: date-time
+             * @description When the next ping is due. Absent when the ping is off.
+             */
+            next_ping_at?: string;
+            /** Format: date-time */
+            last_sent_at?: string;
+            /** @description "ok", or "error: " followed by a short class (HTTP status, timeout, dns, network). */
+            last_status?: string;
+            /** @description The JSON document the ping sends: `schemaVersion`, `installUid`, `date`, `version`, `context` (how and where the install runs) and `metrics` (counts per built-in kind and feature switches). Never anything a user or an operator typed. */
+            payload: {
+                [key: string]: unknown;
+            };
+        };
         /** @description Body of PUT /instance/tagging. `enabled` is a boolean, so the store always ends up holding an explicit choice: "false" overrides a DBB_QUERY_TAGGING default of true. */
         UpdateInstanceTagging: {
             /** @description Turns the PostgreSQL / MySQL / MongoDB statement tag on or off. */
@@ -4914,6 +4960,7 @@ export type ResolvedInstanceRetention = components['schemas']['ResolvedInstanceR
 export type RetentionWindow = components['schemas']['RetentionWindow'];
 export type ResolvedRetention = components['schemas']['ResolvedRetention'];
 export type InstanceTagging = components['schemas']['InstanceTagging'];
+export type InstanceUsage = components['schemas']['InstanceUsage'];
 export type UpdateInstanceTagging = components['schemas']['UpdateInstanceTagging'];
 export type ResolvedInstanceTagging = components['schemas']['ResolvedInstanceTagging'];
 export type InstanceLimits = components['schemas']['InstanceLimits'];
@@ -8221,6 +8268,29 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getInstanceUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Usage ping state and payload */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceUsage"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];

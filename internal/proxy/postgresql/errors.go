@@ -39,6 +39,12 @@ var (
 	// (read_only, approval holds, query logging) could read what it runs.
 	ErrFunctionCallNotAllowed = errors.New("fast-path function calls are not allowed through the proxy: " +
 		"call the function from a SQL statement instead")
+	// ErrUnknownPreparedStatement refuses an Execute of a portal bound from a
+	// statement name dbbat never saw Parsed (or saw refused), under a grant whose
+	// controls or approval patterns read the statement text: dbbat cannot check
+	// what it cannot name.
+	ErrUnknownPreparedStatement = errors.New("the portal was bound from a prepared statement dbbat does not know: " +
+		"Parse the statement again")
 	ErrDDLNotPermitted  = errors.New("DDL operations not permitted: your access grant blocks schema modifications")
 	ErrCopyNotPermitted = errors.New("COPY not permitted: your access grant blocks COPY commands")
 	// ErrDDLProcedureCall refuses a `DO` block or a `CALL` on a block_ddl

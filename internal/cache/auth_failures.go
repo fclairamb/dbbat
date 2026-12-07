@@ -22,10 +22,21 @@ import (
 //     many addresses. Crossing it blocks the username from every source until
 //     the window ends, and is logged and audited by the caller (RecordFailure
 //     reports the crossing) rather than happening silently.
+//   - a failure budget per client IP alone (AuthSourceFailureBudget failures
+//     per sliding AuthSourceFailureWindow, summed over every username), the
+//     limit on password spraying: one source trying one or two passwords
+//     against every account never trips the two counters above, which both
+//     start afresh for each username. Once a source is over its budget,
+//     CheckRateLimit refuses it for every username, before any hash is
+//     checked. Only failures count, so a client authenticating correctly on
+//     every request (HTTP Basic Auth) is never slowed down, and a success
+//     does not clear the budget, so one known password cannot launder the
+//     guesses made against other accounts.
 type AuthFailureTracker struct {
 	mu       sync.RWMutex
 	failures map[authFailureKey]*failureRecord
 	ceilings map[string]*ceilingRecord
+	sources  map[string]*sourceRecord
 }
 
 // authFailureKey is the backoff key: one account as seen from one address.
@@ -46,6 +57,13 @@ type ceilingRecord struct {
 	windowStart time.Time
 }
 
+// sourceRecord holds the times of a client IP's most recent failures, any
+// username, oldest first, at most AuthSourceFailureBudget of them: the
+// budget is spent when that many fall inside the sliding window.
+type sourceRecord struct {
+	failures []time.Time
+}
+
 // Auth failure rate limiting constants
 const (
 	AuthFailureResetDuration   = 15 * time.Minute
@@ -61,6 +79,17 @@ const (
 	// lever.
 	AuthUsernameCeiling       = 100
 	AuthUsernameCeilingWindow = time.Hour
+
+	// AuthSourceFailureBudget failed password checks from one client IP
+	// within the sliding AuthSourceFailureWindow, whatever the usernames,
+	// put that source in backoff for every username until the oldest of
+	// them leaves the window. The rate (10 per minute) matches the
+	// anonymous per-IP request limit PreAuthMiddleware puts on
+	// POST /auth/login, but it covers every door that checks a dbbat
+	// password: the API's Basic Auth and password-change routes and the
+	// database proxy listeners.
+	AuthSourceFailureBudget = 20
+	AuthSourceFailureWindow = 2 * time.Minute
 )
 
 // goroutineNameAuthFailureSweep is what a panic in the stale-entry sweep is
@@ -84,6 +113,7 @@ func NewAuthFailureTracker() *AuthFailureTracker {
 	tracker := &AuthFailureTracker{
 		failures: make(map[authFailureKey]*failureRecord),
 		ceilings: make(map[string]*ceilingRecord),
+		sources:  make(map[string]*sourceRecord),
 	}
 	go tracker.cleanup()
 	return tracker
@@ -120,12 +150,19 @@ func (t *AuthFailureTracker) sweep(now time.Time) {
 			delete(t.ceilings, username)
 		}
 	}
+
+	for ip, record := range t.sources {
+		if now.Sub(record.failures[len(record.failures)-1]) > AuthSourceFailureWindow {
+			delete(t.sources, ip)
+		}
+	}
 }
 
 // CheckRateLimit reports whether username may attempt a password check from
-// ip, under the per-source backoff. Returns (allowed, retryAfter in seconds).
-// The username-wide ceiling is not consulted here: it never stops the
-// password from being checked (see CeilingRetryAfter).
+// ip, under the per-(username, source) backoff and the source's failure
+// budget. Returns (allowed, retryAfter in seconds). The username-wide
+// ceiling is not consulted here: it never stops the password from being
+// checked (see CeilingRetryAfter).
 func (t *AuthFailureTracker) CheckRateLimit(username, ip string) (bool, int) {
 	now := time.Now()
 
@@ -135,7 +172,12 @@ func (t *AuthFailureTracker) CheckRateLimit(username, ip string) (bool, int) {
 	if exists {
 		recordCopy = *record
 	}
+	sourceRetryAfter := t.sourceRetryAfterLocked(ip, now)
 	t.mu.RUnlock()
+
+	if sourceRetryAfter > 0 {
+		return false, sourceRetryAfter
+	}
 
 	if !exists {
 		return true, 0
@@ -158,6 +200,22 @@ func (t *AuthFailureTracker) CheckRateLimit(username, ip string) (bool, int) {
 	}
 
 	return true, 0
+}
+
+// sourceRetryAfterLocked returns the seconds until ip is back under its
+// failure budget, or 0 when it is under it. The caller holds t.mu.
+func (t *AuthFailureTracker) sourceRetryAfterLocked(ip string, now time.Time) int {
+	source, exists := t.sources[ip]
+	if !exists || len(source.failures) < AuthSourceFailureBudget {
+		return 0
+	}
+
+	blockedUntil := source.failures[0].Add(AuthSourceFailureWindow)
+	if !now.Before(blockedUntil) {
+		return 0
+	}
+
+	return retryAfterSeconds(blockedUntil.Sub(now))
 }
 
 // CeilingRetryAfter returns the seconds left in username's guessing burst, or
@@ -218,6 +276,8 @@ func (t *AuthFailureTracker) RecordFailure(username, ip string) bool {
 		record.lastFailure = now
 	}
 
+	t.recordSourceFailureLocked(ip, now)
+
 	ceiling, exists := t.ceilings[username]
 	if !exists || now.Sub(ceiling.windowStart) > AuthUsernameCeilingWindow {
 		ceiling = &ceilingRecord{windowStart: now}
@@ -228,10 +288,29 @@ func (t *AuthFailureTracker) RecordFailure(username, ip string) bool {
 	return ceiling.count == AuthUsernameCeiling
 }
 
+// recordSourceFailureLocked adds a failure at now to ip's budget, keeping
+// only the AuthSourceFailureBudget most recent ones. The caller holds t.mu
+// for writing.
+func (t *AuthFailureTracker) recordSourceFailureLocked(ip string, now time.Time) {
+	source, exists := t.sources[ip]
+	if !exists {
+		source = &sourceRecord{failures: make([]time.Time, 0, AuthSourceFailureBudget)}
+		t.sources[ip] = source
+	}
+
+	if len(source.failures) == AuthSourceFailureBudget {
+		copy(source.failures, source.failures[1:])
+		source.failures = source.failures[:AuthSourceFailureBudget-1]
+	}
+	source.failures = append(source.failures, now)
+}
+
 // ResetFailures clears, on a successful login, the backoff of username from
 // ip and the username-wide ceiling: whoever holds the password has nothing
 // left to guess, so a burst against the account ends with its owner's next
-// correct login. The backoff of the other sources is left alone. It returns
+// correct login. The backoff of the other sources is left alone, and so is
+// ip's failure budget: a password known for one account says nothing about
+// the guesses made against the others. It returns
 // the number of failures the ceiling had counted when it was reached, or 0
 // when no guessing burst was active, so the caller can audit the success.
 func (t *AuthFailureTracker) ResetFailures(username, ip string) int {

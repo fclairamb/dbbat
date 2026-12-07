@@ -93,7 +93,7 @@ Blocks all bulk file-touching operations:
 
 ### `block_ddl`
 
-Blocks schema changes: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`.
+Blocks schema changes: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `COMMENT`, plus `IMPORT FOREIGN SCHEMA`, `SECURITY LABEL` and `REASSIGN OWNED` (PostgreSQL), `IMPORT TABLE` (MySQL) and `RENAME`, `PURGE`, `FLASHBACK` (Oracle).
 
 Useful when you need write access (for support intervention, data fixes) but want to prevent accidental schema drift.
 

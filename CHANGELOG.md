@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.36.1](https://github.com/fclairamb/dbbat/compare/v0.36.0...v0.36.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** close the findings of the 2026-12-07 security scan: PostgreSQL approval holds and query logs now use the statement text the portal was bound to, `audit verify --queries` flags a deleted session prefix with no retention window to explain it, SQL Server no longer pre-sizes PLP allocations from a declared length and classifies `DENY`, `RESTORE`, `BACKUP`, `UPDATETEXT`/`WRITETEXT` and `ENABLE`/`DISABLE TRIGGER` as writes, the per-source password failure budget covers every password check, Oracle starts the statement timeout on unnameable frames, `block_ddl` catches `IMPORT FOREIGN SCHEMA`, `SECURITY LABEL` and `REASSIGN OWNED`, `file://` buckets write private files, MongoDB's `getParameter` gate handles non-integer values, and MySQL streams upstream result sets instead of buffering them ([#570](https://github.com/fclairamb/dbbat/issues/570)) ([43ca297](https://github.com/fclairamb/dbbat/commit/43ca2970556f19d996379a110f59878d861cb749))
+* **deps:** update go-oidc to v3.22.0, go-mysql to v1.17.0, gocloud.dev to v0.50.0 and golang.org/x/crypto to v0.60.0 ([#566](https://github.com/fclairamb/dbbat/issues/566), [#562](https://github.com/fclairamb/dbbat/issues/562), [#567](https://github.com/fclairamb/dbbat/issues/567), [#568](https://github.com/fclairamb/dbbat/issues/568)) ([e873712](https://github.com/fclairamb/dbbat/commit/e873712531bf46c7a302a4e3412cb800574437e1), [cb82219](https://github.com/fclairamb/dbbat/commit/cb822193fc4d8754a91a2027cd0488020b805f82), [e1caf3c](https://github.com/fclairamb/dbbat/commit/e1caf3c1329dd567546e3a881bc9bcb525c0cb4e), [11cead1](https://github.com/fclairamb/dbbat/commit/11cead18ca1a2d23bce241dcc6d057bb4820d347))
+
 ## [0.36.0](https://github.com/fclairamb/dbbat/compare/v0.35.0...v0.36.0) (2026-12-01)
 
 

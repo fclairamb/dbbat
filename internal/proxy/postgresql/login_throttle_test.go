@@ -151,3 +151,45 @@ func TestAuthenticate_LoginThrottleCeilingAudit(t *testing.T) {
 	assert.Equal(t, leakUsername, details["username"])
 	assert.Equal(t, "10.0.0.1", details["last_client_ip"])
 }
+
+// TestAuthenticate_LoginThrottleSourceBudget is the password-spraying
+// regression test through the PostgreSQL listener: a source that failed
+// against many other usernames is refused for a fresh one, before any hash
+// check. Before the fix the fresh username met an empty backoff and was let
+// through to the check.
+func TestAuthenticate_LoginThrottleSourceBudget(t *testing.T) {
+	t.Parallel()
+
+	f := newLeakFixture(t)
+
+	// captureConn's peer address: the source the listener keys the throttle on.
+	const listenerSource, otherSource = "10.0.0.1", "10.0.0.2"
+
+	t.Run("a spraying source is refused for a fresh username", func(t *testing.T) {
+		t.Parallel()
+
+		throttle := shared.NewLoginThrottle(cache.NewAuthFailureTracker(), f.store, nil, store.ProtocolPostgreSQL, true)
+		for i := range cache.AuthSourceFailureBudget {
+			throttle.Failure(context.Background(), fmt.Sprintf("sprayed-%d", i), listenerSource)
+		}
+
+		authCache := newCountingAuthCache()
+		session, err := f.throttledHandshake(t, throttle, authCache, leakPassword)
+		require.ErrorIs(t, err, ErrInvalidPassword)
+		assert.False(t, session.authenticated)
+		assert.EqualValues(t, 0, passwordChecks(authCache), "the throttled attempt reached the hash check")
+	})
+
+	t.Run("a burst from another source does not refuse this one", func(t *testing.T) {
+		t.Parallel()
+
+		throttle := shared.NewLoginThrottle(cache.NewAuthFailureTracker(), f.store, nil, store.ProtocolPostgreSQL, true)
+		for i := range cache.AuthSourceFailureBudget {
+			throttle.Failure(context.Background(), fmt.Sprintf("sprayed-%d", i), otherSource)
+		}
+
+		session, err := f.throttledHandshake(t, throttle, newCountingAuthCache(), leakPassword)
+		require.NoError(t, err)
+		assert.True(t, session.authenticated)
+	})
+}

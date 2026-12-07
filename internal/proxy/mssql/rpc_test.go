@@ -2,6 +2,7 @@ package mssql
 
 import (
 	"encoding/binary"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -430,4 +431,69 @@ func TestParseRPCParameterValues(t *testing.T) {
 		"@id=7",
 		"@label=étiquette",
 	}, requests[0].parameterValues())
+}
+
+// varbinaryMaxEmptyParam encodes a varbinary(max) parameter that declares a
+// PLP total but carries no data: just the terminator chunk.
+func varbinaryMaxEmptyParam(total uint64) []byte {
+	buf := append(paramHead(""), 0x00)
+	buf = append(buf, typeBigVarBinary)
+	buf = appendUint16(buf, 0xFFFF)
+	buf = appendUint64(buf, total)
+
+	return appendUint32(buf, 0)
+}
+
+// TestParseRPCManyMaxParamsStaysBounded is the end-to-end form of the PLP
+// amplification: hundreds of (max) parameters each declaring a total just under
+// the message cap, with no data. Parsing must allocate in proportion to the
+// message, not to the declared totals, whatever it then decides.
+//
+//nolint:paralleltest // measures process-wide allocation; a parallel test would pollute it
+func TestParseRPCManyMaxParamsStaysBounded(t *testing.T) {
+	const params = 600
+
+	declared := make([][]byte, params)
+	for i := range declared {
+		declared[i] = varbinaryMaxEmptyParam(16<<20 - 1)
+	}
+
+	payload := rpcByID(spExecuteSQL, declared...)
+	require.Less(t, len(payload), 16<<10)
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	_, err := parseRPC(payload)
+
+	runtime.ReadMemStats(&after)
+
+	require.Error(t, err, "a total larger than the message must be refused")
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20),
+		"parsing a %d-byte message must not allocate from the declared PLP totals", len(payload))
+}
+
+// TestParseRPCMaxParamWithChunks is the positive control at the RPC level: a
+// varbinary(max) value sent in several chunks still decodes to its bytes.
+func TestParseRPCMaxParamWithChunks(t *testing.T) {
+	t.Parallel()
+
+	for _, total := range []uint64{5, plpUnknown} {
+		param := append(paramHead("@b"), 0x00)
+		param = append(param, typeBigVarBinary)
+		param = appendUint16(param, 0xFFFF)
+		param = appendUint64(param, total)
+		param = appendUint32(param, 2)
+		param = append(param, 0xAA, 0xBB)
+		param = appendUint32(param, 3)
+		param = append(param, 0xCC, 0xDD, 0xEE)
+		param = appendUint32(param, 0)
+
+		requests, err := parseRPC(rpcByName("dbo.p", param))
+		require.NoError(t, err)
+		require.Len(t, requests, 1)
+		require.Len(t, requests[0].params, 1)
+		assert.Equal(t, []byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE}, requests[0].params[0].raw)
+	}
 }

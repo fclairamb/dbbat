@@ -1214,6 +1214,9 @@ type Config struct {
 
 	// MCP holds the Model Context Protocol endpoint configuration.
 	MCP MCPConfig `koanf:"mcp"`
+
+	// Usage holds the anonymous daily usage ping configuration.
+	Usage UsageConfig `koanf:"usage"`
 }
 
 // QueryTaggingConfig configures the sqlcommenter-style comment dbbat prepends
@@ -1392,6 +1395,9 @@ func defaultConfig() Config {
 		},
 		BaseURL:  DefaultBaseURL,
 		LogLevel: DefaultLogLevel,
+		Usage: UsageConfig{
+			URL: DefaultUsageURL,
+		},
 		QueryStorage: QueryStorageConfig{
 			MaxResultRows:  DefaultMaxResultRows,
 			MaxResultBytes: DefaultMaxResultBytes,
@@ -1610,6 +1616,7 @@ var envExactKeys = map[string]string{
 	"slack_signing_secret":  "slack_notify.signing_secret",
 	"mssql_tls_max_version": "mssql.tls_max_version",
 	"query_tagging":         "query_tagging.enabled",
+	"usage_url":             "usage.url",
 }
 
 // authProvisioningAliases maps the pre-rename keys the two auto-provisioning
@@ -1847,6 +1854,8 @@ func Load(opts LoadOptions, cliOverrides ...func(*Config)) (*Config, error) {
 	cfg.BaseURL = normalizeBaseURL(cfg.BaseURL)
 
 	cfg.InstanceID = resolveInstanceID(cfg.InstanceID)
+
+	cfg.Usage.OptOut = usageOptOut(os.Getenv(EnvUsageOptOut))
 
 	return cfg, nil
 }

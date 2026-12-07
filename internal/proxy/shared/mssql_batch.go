@@ -5,16 +5,40 @@ import "github.com/fclairamb/dbbat/internal/store"
 // mssqlBatchWriteKeywords are the writeKeywords that are reserved words in
 // T-SQL. REPLACE is left out: it is MySQL's statement but SQL Server's string
 // function, so `SELECT REPLACE(name, 'a', 'b')` must stay a read.
+//
+// The T-SQL-only additions are reserved too: DENY (the permission write next
+// to GRANT/REVOKE), RESTORE and BACKUP (also refused whatever the grant, see
+// mssqlBlockedPatterns; listed here so the controls name them too), and
+// UPDATETEXT/WRITETEXT (in-place writes to text/ntext/image columns).
 var mssqlBatchWriteKeywords = []string{
 	"INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE",
 	"CREATE", "ALTER", "GRANT", "REVOKE", "MERGE",
+	"DENY", "RESTORE", "BACKUP", "UPDATETEXT", "WRITETEXT",
 }
 
 // mssqlBatchDDLKeywords are the ddlKeywords that are reserved words in T-SQL.
 // RENAME, PURGE, FLASHBACK and COMMENT are left out: they are not T-SQL
 // statements and not reserved, so `SELECT comment, rename FROM t` must stay a
 // read.
-var mssqlBatchDDLKeywords = []string{"CREATE", "ALTER", "DROP", "TRUNCATE"}
+//
+// RESTORE replaces a whole database, so it counts as a schema change too.
+var mssqlBatchDDLKeywords = []string{"CREATE", "ALTER", "DROP", "TRUNCATE", "RESTORE"}
+
+// mssqlBlockedPatterns are refused whatever the grant, like
+// oracleBlockedPatterns and mysqlBlockedPatterns. They are reserved keywords
+// matched with the batch scanner rather than regexps, so a literal, a comment
+// or a bracketed identifier naming them stays a read.
+//
+//   - RESTORE: `RESTORE DATABASE … WITH REPLACE` swaps out the database a
+//     grant is scoped to.
+//   - BACKUP: `BACKUP DATABASE … TO DISK/URL` copies a whole database, any
+//     database of the instance by name, to a place the server writes to. The
+//     data never crosses dbbat: no byte quota counts it and nothing captures it.
+var mssqlBlockedPatterns = []string{"BACKUP", "RESTORE"}
+
+// mssqlTriggerToggleKeywords start `ENABLE TRIGGER` / `DISABLE TRIGGER`.
+// Neither is reserved, so they only count followed by the reserved TRIGGER.
+var mssqlTriggerToggleKeywords = []string{"ENABLE", "DISABLE"}
 
 // ValidateMSSQLBatch applies read_only and block_ddl to every statement of a
 // T-SQL batch, not only to its first one.
@@ -30,7 +54,8 @@ var mssqlBatchDDLKeywords = []string{"CREATE", "ALTER", "DROP", "TRUNCATE"}
 // fails closed.
 //
 // Ahead of the controls, and whatever the grant, it refuses a password change
-// anywhere in the batch (see mssqlBatchChangesPassword).
+// anywhere in the batch (see mssqlBatchChangesPassword) and the statements of
+// mssqlBlockedPatterns.
 func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 	matchable := matchableSQL(sql, SyntaxMSSQL)
 
@@ -38,6 +63,14 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 	// password locks every other user out.
 	if mssqlBatchChangesPassword(matchable) {
 		return ErrPasswordChangeBlocked
+	}
+
+	// Not fail-closed on an open literal, like the password scan: that would
+	// refuse a mistyped read under a full-write grant. The text past it is a
+	// syntax error to the server, and a restricting grant still fails closed
+	// below.
+	if mssqlBatchScan(matchable, false, mssqlKeywordMatcher(mssqlBlockedPatterns)) {
+		return ErrMSSQLPatternBlocked
 	}
 
 	if !grant.IsReadOnly() && !grant.ShouldBlockDDL() {
@@ -48,11 +81,17 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 	// in it. See selectsIntoTable.
 	selectInto := selectsIntoTable(matchable, SyntaxMSSQL)
 
-	if grant.IsReadOnly() && (selectInto || mssqlBatchHasKeyword(matchable, mssqlBatchWriteKeywords)) {
+	// ENABLE/DISABLE TRIGGER changes the schema (it can switch off an audit
+	// trigger) and leads with no keyword above.
+	togglesTrigger := mssqlBatchTogglesTrigger(matchable)
+
+	if grant.IsReadOnly() &&
+		(selectInto || togglesTrigger || mssqlBatchHasKeyword(matchable, mssqlBatchWriteKeywords)) {
 		return ErrReadOnlyViolation
 	}
 
-	if grant.ShouldBlockDDL() && (selectInto || mssqlBatchHasKeyword(matchable, mssqlBatchDDLKeywords)) {
+	if grant.ShouldBlockDDL() &&
+		(selectInto || togglesTrigger || mssqlBatchHasKeyword(matchable, mssqlBatchDDLKeywords)) {
 		return ErrDDLBlocked
 	}
 
@@ -63,23 +102,61 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 // comment-normalized T-SQL batch as a bare word. It fails closed: a literal or
 // bracketed identifier left open reports true.
 func mssqlBatchHasKeyword(s string, keywords []string) bool {
+	return mssqlBatchScan(s, true, mssqlKeywordMatcher(keywords))
+}
+
+// mssqlKeywordMatcher matches any of keywords as a bare word, `MERGE JOIN` /
+// `MERGE UNION` hints excepted.
+func mssqlKeywordMatcher(keywords []string) func(p *useScanner) bool {
+	return func(p *useScanner) bool {
+		for _, kw := range keywords {
+			if !p.keyword(kw) {
+				continue
+			}
+
+			if kw == "MERGE" && p.mergeIsJoinHint() {
+				return false
+			}
+
+			return true
+		}
+
+		return false
+	}
+}
+
+// mssqlBatchTogglesTrigger reports whether a comment-normalized T-SQL batch
+// holds `ENABLE TRIGGER` or `DISABLE TRIGGER` as bare words. ENABLE and DISABLE
+// are not reserved, so `SELECT disable, [trigger] FROM t` stays a read; TRIGGER
+// is, so a bare one after them is the statement. Fails closed like
+// mssqlBatchHasKeyword.
+func mssqlBatchTogglesTrigger(s string) bool {
+	return mssqlBatchScan(s, true, func(p *useScanner) bool {
+		for _, kw := range mssqlTriggerToggleKeywords {
+			if p.keyword(kw) {
+				p.spaces()
+
+				return p.keyword("TRIGGER")
+			}
+		}
+
+		return false
+	})
+}
+
+// mssqlBatchScan walks a comment-normalized T-SQL batch, stepping over
+// literals, quoted and bracketed identifiers (all verbatim runs in T-SQL, see
+// scanVerbatimRun), and words that continue a name
+// (`@x`, `#x`, `t.x`), and calls match at every other position. match either
+// reports true, which ends the scan, or returns false; it may advance the
+// scanner. A literal or bracketed identifier left open reports openRun.
+func mssqlBatchScan(s string, openRun bool, match func(p *useScanner) bool) bool {
 	p := &useScanner{s: s, syntax: SyntaxMSSQL}
 
 	for !p.eof() {
 		if end, isRun, ok := scanVerbatimRun(p.s, p.i, p.syntax); isRun {
 			if !ok {
-				return true
-			}
-
-			p.i = end
-
-			continue
-		}
-
-		if p.s[p.i] == '[' {
-			end, ok := p.bracketEnd()
-			if !ok {
-				return true
+				return openRun
 			}
 
 			p.i = end
@@ -95,19 +172,14 @@ func mssqlBatchHasKeyword(s string, keywords []string) bool {
 			}
 		}
 
-		for _, kw := range keywords {
-			if !p.keyword(kw) {
-				continue
-			}
-
-			if kw == "MERGE" && p.mergeIsJoinHint() {
-				break
-			}
-
+		start := p.i
+		if match(p) {
 			return true
 		}
 
-		p.i++
+		if p.i == start {
+			p.i++
+		}
 	}
 
 	return false

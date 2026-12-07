@@ -42,11 +42,11 @@ func TestRunIntercepted_Revoked(t *testing.T) {
 
 	execRan := false
 
-	_, err := hnd.runIntercepted("SELECT 1", nil, func() (*gomysql.Result, error) {
+	_, err := hnd.runIntercepted("SELECT 1", nil, bufferedExec(func() (*gomysql.Result, error) {
 		execRan = true
 
 		return &gomysql.Result{}, nil
-	})
+	}))
 
 	if !errors.Is(err, shared.ErrGrantRevoked) {
 		t.Fatalf("runIntercepted() after revoke = %v, want ErrGrantRevoked", err)

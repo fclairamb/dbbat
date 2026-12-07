@@ -58,6 +58,16 @@ If neither is set, DBBat generates a key on first start and writes it to `~/.dbb
 | `DBB_REDIRECTS` | Dev-only redirect rules (`/path:host:port[/target]`, comma-separated) | - |
 | `DBB_DEMO_TARGET_DB` | Demo-mode allowed target (`user:pass@host/dbname`) | `demo:demo@localhost/demo` |
 
+### Anonymous usage ping
+
+One JSON document a day of counts, versions and feature switches, nothing a
+user typed. See [Usage ping](./usage-ping.md).
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `DBB_I_USE_BUT_DONT_WANT_TO_HELP` | `true` turns the ping off. A value that is not a boolean also turns it off | unset (on) |
+| `DBB_USAGE_URL` | Receiver of the ping | `https://usage.dbbat.com/v1/dbbat/pings` |
+
 `DBB_INSTANCE_ID` is stamped on every connection dbbat records, alongside a
 **run id** — a UUID the process mints in memory at every start, which is not
 configurable. Both identify the process in the `instances` registry, which is
