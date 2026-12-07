@@ -33,11 +33,11 @@ func runOne(t *testing.T, s *Session, sql string) (bool, error) {
 	hnd := &handler{session: s}
 	reached := false
 
-	_, err := hnd.runIntercepted(sql, nil, func() (*gomysql.Result, error) {
+	_, err := hnd.runIntercepted(sql, nil, bufferedExec(func() (*gomysql.Result, error) {
 		reached = true
 
 		return &gomysql.Result{}, nil
-	})
+	}))
 
 	return reached, err
 }

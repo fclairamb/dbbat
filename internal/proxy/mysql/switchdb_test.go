@@ -68,11 +68,11 @@ func TestTextUseIsRefused(t *testing.T) {
 			hnd := &handler{session: switchSession()}
 			execRan := false
 
-			_, err := hnd.runIntercepted(sql, nil, func() (*gomysql.Result, error) {
+			_, err := hnd.runIntercepted(sql, nil, bufferedExec(func() (*gomysql.Result, error) {
 				execRan = true
 
 				return &gomysql.Result{}, nil
-			})
+			}))
 
 			if !errors.Is(err, ErrSwitchDatabaseDenied) {
 				t.Fatalf("runIntercepted(%q) = %v, want ErrSwitchDatabaseDenied", sql, err)
@@ -105,11 +105,11 @@ func TestUseOfGrantedDatabaseIsAllowed(t *testing.T) {
 
 			hnd := &handler{session: switchSession()}
 
-			result, err := hnd.runIntercepted(sql, nil, func() (*gomysql.Result, error) {
+			result, err := hnd.runIntercepted(sql, nil, bufferedExec(func() (*gomysql.Result, error) {
 				t.Error("an allowed USE is answered by the proxy, not relayed upstream")
 
 				return nil, errRelayedUpstream
-			})
+			}))
 			if err != nil {
 				t.Fatalf("runIntercepted(%q) = %v, want nil", sql, err)
 			}
@@ -134,9 +134,9 @@ func TestUseIsNotAGrantControl(t *testing.T) {
 
 	hnd := &handler{session: s}
 
-	_, err := hnd.runIntercepted("USE otherdb", nil, func() (*gomysql.Result, error) {
+	_, err := hnd.runIntercepted("USE otherdb", nil, bufferedExec(func() (*gomysql.Result, error) {
 		return &gomysql.Result{}, nil
-	})
+	}))
 	if !errors.Is(err, ErrSwitchDatabaseDenied) {
 		t.Fatalf("read-only USE otherdb = %v, want ErrSwitchDatabaseDenied", err)
 	}
@@ -147,11 +147,11 @@ func TestUseIsNotAGrantControl(t *testing.T) {
 
 	if _, err := hnd.runIntercepted(
 		"SELECT * FROM t USE INDEX (idx)", nil,
-		func() (*gomysql.Result, error) {
+		bufferedExec(func() (*gomysql.Result, error) {
 			ran = true
 
 			return &gomysql.Result{}, nil
-		},
+		}),
 	); err != nil {
 		t.Fatalf("SELECT with a USE INDEX hint = %v, want nil", err)
 	}
@@ -237,11 +237,11 @@ func TestPreparedUseIsRefused(t *testing.T) {
 			hnd := &handler{session: switchSession()}
 			execRan := false
 
-			_, err := hnd.runIntercepted(tc.sql, nil, func() (*gomysql.Result, error) {
+			_, err := hnd.runIntercepted(tc.sql, nil, bufferedExec(func() (*gomysql.Result, error) {
 				execRan = true
 
 				return &gomysql.Result{}, nil
-			})
+			}))
 
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("runIntercepted(%q) = %v, want %v", tc.sql, err, tc.want)
@@ -278,11 +278,11 @@ func TestBenignPrepareStillRuns(t *testing.T) {
 			hnd := &handler{session: switchSession()}
 			execRan := false
 
-			if _, err := hnd.runIntercepted(sql, nil, func() (*gomysql.Result, error) {
+			if _, err := hnd.runIntercepted(sql, nil, bufferedExec(func() (*gomysql.Result, error) {
 				execRan = true
 
 				return &gomysql.Result{}, nil
-			}); err != nil {
+			})); err != nil {
 				t.Fatalf("runIntercepted(%q) = %v, want nil", sql, err)
 			}
 
@@ -307,9 +307,9 @@ func TestUseDBAndTextUseShareOneDecision(t *testing.T) {
 			initDB := (&handler{session: switchSession()}).UseDB(name)
 
 			hnd := &handler{session: switchSession()}
-			_, text := hnd.runIntercepted("USE `"+name+"`", nil, func() (*gomysql.Result, error) {
+			_, text := hnd.runIntercepted("USE `"+name+"`", nil, bufferedExec(func() (*gomysql.Result, error) {
 				return &gomysql.Result{}, nil
-			})
+			}))
 
 			if errors.Is(initDB, ErrSwitchDatabaseDenied) != errors.Is(text, ErrSwitchDatabaseDenied) {
 				t.Fatalf("COM_INIT_DB(%q) = %v but text USE = %v", name, initDB, text)
