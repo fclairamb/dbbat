@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1681,6 +1682,44 @@ func TestValidateMongoCommand_GetParameterNarrowed(t *testing.T) {
 		require.ErrorIs(t, ValidateMongoCommand("getParameter", "admin", mongoBody(t, d), db, readOnly),
 			ErrMongoDiagnosticNotPermitted, "%v", d)
 	}
+
+	// allParameters follows mongod's truthiness: a non-zero double such as 0.5
+	// is true even though it truncates to 0, and Decimal128 fails closed
+	// (scan 2026-12-07, L5).
+	dec, err := bson.ParseDecimal128("0")
+	require.NoError(t, err)
+
+	withAll := func(v any) bson.Raw {
+		return mongoBody(t, bson.D{
+			{Key: "getParameter", Value: bson.D{{Key: "allParameters", Value: v}}},
+			{Key: "featureCompatibilityVersion", Value: 1},
+			{Key: "$db", Value: "admin"},
+		})
+	}
+
+	for _, v := range []any{0.5, -1.5, 1e-9, dec, int32(1), int64(-1), "false", bson.D{}} {
+		require.ErrorIs(t, ValidateMongoCommand("getParameter", "admin", withAll(v), db, readOnly),
+			ErrMongoDiagnosticNotPermitted, "allParameters: %v", v)
+	}
+
+	for _, v := range []any{false, int32(0), int64(0), 0.0, math.Copysign(0, -1), nil} {
+		require.NoError(t, ValidateMongoCommand("getParameter", "admin", withAll(v), db, readOnly),
+			"allParameters: %v", v)
+	}
+
+	// Options other than showDetails and allParameters may widen the reply.
+	for _, opt := range []string{"forIncrementalFeatureRollout", "setAt"} {
+		body := mongoBody(t, bson.D{
+			{Key: "getParameter", Value: bson.D{{Key: opt, Value: true}}},
+			{Key: "featureCompatibilityVersion", Value: 1},
+			{Key: "$db", Value: "admin"},
+		})
+		require.ErrorIs(t, ValidateMongoCommand("getParameter", "admin", body, db, readOnly),
+			ErrMongoDiagnosticNotPermitted, "option %s", opt)
+	}
+
+	// A malformed options document fails closed.
+	require.ErrorIs(t, validateMongoGetParameterOptions(bson.Raw{0x05, 0x00}), ErrMongoDiagnosticNotPermitted)
 
 	// hostInfo stays allowed.
 	require.NoError(t, ValidateMongoCommand("hostInfo", "admin",

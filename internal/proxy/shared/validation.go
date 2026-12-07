@@ -1497,8 +1497,8 @@ func validateMongoGetParameter(body bson.Raw) error {
 	}
 
 	if opts, isDoc := head.DocumentOK(); isDoc {
-		if all := opts.Lookup("allParameters"); all.Type != bsonTypeAbsent && !isFalsy(all) {
-			return ErrMongoDiagnosticNotPermitted
+		if err := validateMongoGetParameterOptions(opts); err != nil {
+			return err
 		}
 	}
 
@@ -1524,17 +1524,52 @@ func validateMongoGetParameter(body bson.Raw) error {
 	return nil
 }
 
-// isFalsy reports whether a BSON value is false, zero or null.
+// validateMongoGetParameterOptions checks the document form of getParameter.
+// showDetails only adds detail to the parameters the command names, so it
+// passes; allParameters reads every server parameter and passes only when it is
+// off. Any other option (forIncrementalFeatureRollout, setAt, or one a later
+// server adds) may widen the reply and is refused: the check fails closed.
+func validateMongoGetParameterOptions(opts bson.Raw) error {
+	elems, err := opts.Elements()
+	if err != nil {
+		return ErrMongoDiagnosticNotPermitted
+	}
+
+	for _, e := range elems {
+		switch e.Key() {
+		case "showDetails":
+		case "allParameters":
+			if !isFalsy(e.Value()) {
+				return ErrMongoDiagnosticNotPermitted
+			}
+		default:
+			return ErrMongoDiagnosticNotPermitted
+		}
+	}
+
+	return nil
+}
+
+// isFalsy mirrors mongod's BSON truthiness and fails closed: only false, an
+// int32 or int64 zero, a double exactly 0.0 (or -0.0) and null are off. Any
+// other value counts as set — a non-zero double such as 0.5 is true for mongod
+// even though it truncates to 0, and Decimal128 or any other type is treated as
+// set rather than parsed.
 func isFalsy(v bson.RawValue) bool {
-	if b, ok := v.BooleanOK(); ok {
-		return !b
+	switch v.Type { //nolint:exhaustive // every other type counts as set (fail closed)
+	case bson.TypeBoolean:
+		return !v.Boolean()
+	case bson.TypeInt32:
+		return v.Int32() == 0
+	case bson.TypeInt64:
+		return v.Int64() == 0
+	case bson.TypeDouble:
+		return v.Double() == 0
+	case bson.TypeNull:
+		return true
+	default:
+		return false
 	}
-
-	if n, ok := v.AsInt64OK(); ok {
-		return n == 0
-	}
-
-	return v.Type == bson.TypeNull
 }
 
 // validateMongoPipelineTargets holds every database a pipeline stage names to
