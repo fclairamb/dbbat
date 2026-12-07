@@ -696,3 +696,26 @@ func TestBasicAuth_SuccessfulCallsAreNeverThrottled(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, w.Code, "call %d: %s", i+1, w.Body.String())
 	}
 }
+
+// Without a rate limiter the password-checking routes are still registered,
+// and still meet the tracker's throttle.
+func TestPasswordRoutes_RegisteredWithoutRateLimiter(t *testing.T) {
+	t.Parallel()
+
+	dataStore := newIsolatedStoreWithOptions(t, store.Options{})
+	server := NewServer(dataStore, nil, slog.New(slog.DiscardHandler), nil)
+	require.Nil(t, server.rateLimiter)
+
+	registered := map[string]bool{}
+	for _, route := range server.setupRouter().Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+
+	for _, route := range []string{
+		"POST /api/v1/auth/login",
+		"PUT /api/v1/auth/password",
+		"PUT /api/v1/users/:uid/password",
+	} {
+		assert.True(t, registered[route], route)
+	}
+}
