@@ -623,6 +623,7 @@ func (s *Server) setupRouter() *gin.Engine {
 			authenticated.PUT("/instance/limits", s.requireAdmin(), s.handleUpdateInstanceLimits)
 			authenticated.PUT("/instance/retention", s.requireAdmin(), s.handleUpdateInstanceRetention)
 			authenticated.PUT("/instance/tagging", s.requireAdmin(), s.handleUpdateInstanceTagging)
+			authenticated.GET("/instance/usage", s.requireAdmin(), s.handleGetInstanceUsage)
 
 			// Model Context Protocol endpoint (Streamable HTTP), for AI
 			// agents. Registered only when enabled: a disabled feature should

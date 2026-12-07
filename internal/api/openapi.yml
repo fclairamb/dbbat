@@ -4312,6 +4312,37 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /instance/usage:
+    get:
+      tags:
+        - Instance
+      summary: Read the anonymous usage ping and its exact payload
+      description: >-
+        Admin-only. Returns whether the daily anonymous usage ping is on (and
+        why not), where it goes, its schedule, the outcome of the last attempt
+        and the payload it sends, built by the same code as the ping itself.
+        The payload is returned even when the ping is off, without
+        `installUid`, so an operator can see what they are refusing. Reading
+        it never creates the install identity. Opt out with
+        DBB_I_USE_BUT_DONT_WANT_TO_HELP=true.
+      operationId: getInstanceUsage
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Usage ping state and payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstanceUsage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /mcp:
     post:
       tags:
@@ -8066,6 +8097,46 @@ components:
       required:
         - enabled
         - oracle
+
+    InstanceUsage:
+      type: object
+      description: The anonymous usage ping's state and the exact payload it sends.
+      properties:
+        enabled:
+          type: boolean
+        disabled_reason:
+          type: string
+          enum: [opt_out, run_mode, dev_build, no_url]
+          description: Why the ping is off. Absent when it is on.
+        endpoint:
+          type: string
+          description: Receiver URL (DBB_USAGE_URL).
+        opt_out_env_var:
+          type: string
+          example: DBB_I_USE_BUT_DONT_WANT_TO_HELP
+        next_ping_at:
+          type: string
+          format: date-time
+          description: When the next ping is due. Absent when the ping is off.
+        last_sent_at:
+          type: string
+          format: date-time
+        last_status:
+          type: string
+          description: '"ok", or "error: " followed by a short class (HTTP status, timeout, dns, network).'
+        payload:
+          type: object
+          description: >-
+            The JSON document the ping sends: `schemaVersion`, `installUid`,
+            `date`, `version`, `context` (how and where the install runs) and
+            `metrics` (counts per built-in kind and feature switches). Never
+            anything a user or an operator typed.
+          additionalProperties: true
+      required:
+        - enabled
+        - endpoint
+        - opt_out_env_var
+        - payload
 
     UpdateInstanceTagging:
       type: object
