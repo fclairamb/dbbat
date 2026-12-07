@@ -206,7 +206,19 @@ the previous statement **on the same connection**, and:
 - retention deleting the oldest statements of a still-open, long-lived session
   truncates that chain's *prefix*. That is expected housekeeping, not tampering:
   verification reports it as a truncated prefix and keeps verifying everything
-  after it.
+  after it — **but only when a retention window can explain it**. The rule is
+  the emptied-session one: a statement window must apply to the session's
+  server (server, server group or instance level) and the session must have
+  connected before its cutoff, since every statement runs at or after
+  `connected_at`. Otherwise the missing prefix is a **break** ("the session's
+  first N statements are missing and no retention window can have reaped
+  them"): with `DBB_RETENTION_QUERIES_DELETE_AFTER` unset, the default, nothing
+  legitimately deletes statements, and deleting the first statements of a
+  session would otherwise pass every walk while the survivors still chain and
+  the stamp still seals the tail. The residual is the same as for an emptied
+  session: `connected_at` is an unchained column, so where a window exists an
+  attacker who can delete statements can also backdate it to buy the excuse;
+  the chained `connection.opened` audit entry carries the real value.
 
 On a clean session close, the final chain head and its length are sealed onto
 the connection row (`query_chain_mac`, `query_chain_len`,
@@ -805,7 +817,8 @@ A `--queries` run reports the same way, plus a count that is *not* a failure:
 Neither count is a failure. `chains_with_retention_truncated_prefix` is what
 `DBB_RETENTION_QUERIES_DELETE_AFTER` leaves behind on a long-lived session that still
 has statements left — housekeeping, and everything after the truncation is
-still verified. `chains_emptied_by_retention` is the sessions that window
+still verified. Only a prefix the window can explain (the session connected
+before its cutoff) is counted here; any other missing prefix is a break. `chains_emptied_by_retention` is the sessions that window
 emptied completely: under a `DBB_RETENTION_CONNECTIONS_DELETE_AFTER` longer than the
 statement window, that is simply how many closed sessions have aged out of
 statement history while their ledger row is kept, and it is expected to be

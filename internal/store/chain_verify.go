@@ -104,7 +104,9 @@ type QueryChainResult struct {
 	Verified int64
 	// TruncatedPrefix is true when the chain does not start at 1 but something
 	// still survives — the expected shape for a connection whose *oldest*
-	// statements were reaped by DBB_RETENTION_QUERIES_DELETE_AFTER.
+	// statements were reaped by DBB_RETENTION_QUERIES_DELETE_AFTER. It is set
+	// only when that window can account for the gap; otherwise the missing
+	// prefix is a Break (see checkTruncatedPrefix).
 	TruncatedPrefix bool
 	// EmptiedByRetention is true when *no* statement of the session survives
 	// and the query window accounts for it (see checkEmptiedChain).
@@ -473,6 +475,13 @@ func (s *Store) VerifyQueryChain(
 		return result, ErrChainKeyUnavailable
 	}
 
+	// Read once, before the walk, for both the prefix rule below and the stamp
+	// rules after it. nil when retention removed the whole session.
+	conn, err := s.loadChainConnection(ctx, connectionUID)
+	if err != nil {
+		return result, err
+	}
+
 	expectedSeq := int64(1)
 	prevMAC := s.queryGenesisMAC(connectionUID)
 	first := true
@@ -500,8 +509,15 @@ func (s *Store) VerifyQueryChain(
 
 			// A chain that does not start at 1 lost its prefix. Retention does
 			// exactly that to a long-lived session, so the walk resumes from
-			// what survived instead of declaring the whole history forged.
+			// what survived instead of declaring the whole history forged —
+			// but only when a retention window can account for it.
 			if first && row.ChainSeq != nil && *row.ChainSeq > 1 {
+				if brk := s.checkTruncatedPrefix(ctx, connectionUID, conn, *row.ChainSeq); brk != nil {
+					result.Break = brk
+
+					return result, nil
+				}
+
 				result.TruncatedPrefix = true
 				expectedSeq = *row.ChainSeq
 				prevMAC = row.PrevMAC
@@ -528,7 +544,7 @@ func (s *Store) VerifyQueryChain(
 		}
 	}
 
-	if err := s.checkStampedHead(ctx, &result); err != nil {
+	if err := s.checkStampedHead(ctx, &result, conn); err != nil {
 		return result, err
 	}
 
@@ -696,33 +712,23 @@ func (s *Store) verifyQueryRow(row *Query, connectionUID uuid.UUID, expectedSeq 
 // it does not catch, by construction, is a deletion of statements newer than
 // the last sweep. That window is bounded by the sweep interval, and shrinking
 // it is exactly what the refresh buys; it is not closed.
-func (s *Store) checkStampedHead(ctx context.Context, result *QueryChainResult) error {
-	var conn Connection
-
-	err := s.db.NewSelect().
-		Model(&conn).
-		Column("uid", "connected_at", "disconnected_at",
-			"query_chain_mac", "query_chain_len", "query_chain_stamp_version").
-		Where("uid = ?", result.ConnectionUID).
-		Scan(ctx)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// A connection row that is gone is not a break *here*: retention
-			// deletes whole connections, queries and all, and the foreign key
-			// cascades, so this walk has nothing left to compare against.
-			//
-			// It is not evidence of nothing, though. `connections` is not
-			// chained — see connection_audit.go for why — so a whole-session
-			// delete is detectable only through the `connection.opened` /
-			// `connection.closed` entries in `audit_log`, which the delete does
-			// not touch and retention never reaps. Comparing those against the
-			// surviving connection rows is what catches the deletion; this walk
-			// is not that comparison and does not pretend to be.
-			return nil
-		}
-
-		return fmt.Errorf("failed to read the connection chain head: %w", err)
+func (s *Store) checkStampedHead(ctx context.Context, result *QueryChainResult, row *Connection) error {
+	if row == nil {
+		// A connection row that is gone is not a break *here*: retention
+		// deletes whole connections, queries and all, and the foreign key
+		// cascades, so this walk has nothing left to compare against.
+		//
+		// It is not evidence of nothing, though. `connections` is not
+		// chained — see connection_audit.go for why — so a whole-session
+		// delete is detectable only through the `connection.opened` /
+		// `connection.closed` entries in `audit_log`, which the delete does
+		// not touch and retention never reaps. Comparing those against the
+		// surviving connection rows is what catches the deletion; this walk
+		// is not that comparison and does not pretend to be.
+		return nil
 	}
+
+	conn := *row
 
 	// No stamp at all. That means one of four things and only two of them are
 	// legitimate, so the judgment lives on its own — see checkMissingStamp.
@@ -798,6 +804,84 @@ func (s *Store) checkStampedHead(ctx context.Context, result *QueryChainResult) 
 		hex.EncodeToString(conn.QueryChainMAC), conn.QueryChainLen, hex.EncodeToString(sealedMAC)))
 
 	return nil
+}
+
+// loadChainConnection reads the connection columns the query-chain walk judges
+// by. It returns nil, without error, when the connection row no longer exists.
+func (s *Store) loadChainConnection(ctx context.Context, connectionUID uuid.UUID) (*Connection, error) {
+	var conn Connection
+
+	err := s.db.NewSelect().
+		Model(&conn).
+		Column("uid", "database_id", "connected_at", "disconnected_at",
+			"query_chain_mac", "query_chain_len", "query_chain_stamp_version").
+		Where("uid = ?", connectionUID).
+		Scan(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil //nolint:nilnil // a reaped session is a legitimate absence
+		}
+
+		return nil, fmt.Errorf("failed to read the connection chain head: %w", err)
+	}
+
+	return &conn, nil
+}
+
+// checkTruncatedPrefix judges a chain whose first surviving statement is at
+// firstSeq > 1: its oldest firstSeq-1 statements are gone.
+//
+// It is the partial form of checkEmptiedChain and follows the same rule:
+// retention excuses the gap only when a query window applies to the session's
+// server and the session connected before its cutoff (statementsPastWindow).
+// Otherwise nothing legitimately deletes statements, and a missing prefix — the
+// session's first, often most telling, statements — is a break. Before this
+// rule the gap was excused unconditionally, so with retention off (the default)
+// deleting the head of any session passed every walk: the survivors still
+// chain, and the stamp seals the unchanged tail.
+//
+// A connection row that no longer exists cannot have surviving statements (the
+// foreign key cascades), so conn == nil keeps the historical excuse rather than
+// inventing a verdict.
+//
+// The residual is checkEmptiedChain's: connected_at is unchained, so where a
+// retention window exists an attacker can backdate it to buy the excuse. The
+// chained `connection.opened` audit entry carries the real value.
+func (s *Store) checkTruncatedPrefix(
+	ctx context.Context, connectionUID uuid.UUID, conn *Connection, firstSeq int64,
+) *ChainBreak {
+	if conn == nil {
+		return nil
+	}
+
+	window := s.DeleteWindowForConnection(ctx, conn.DatabaseID)
+	if s.statementsPastWindow(*conn, window) {
+		return nil
+	}
+
+	connUID := connectionUID
+
+	return &ChainBreak{
+		UID:           connUID,
+		ChainSeq:      1,
+		ConnectionUID: &connUID,
+		Reason: fmt.Sprintf(
+			"the session's first %d statements are missing and no retention window can have reaped them: %s. "+
+				"The session's oldest statements were removed",
+			firstSeq-1, retentionExplanation(*conn, window)),
+	}
+}
+
+// retentionExplanation says why the query window cannot account for missing
+// statements of conn.
+func retentionExplanation(conn Connection, window time.Duration) string {
+	if window <= 0 {
+		return "no retention window applies to this session's server, so nothing legitimately deletes statements"
+	}
+
+	return fmt.Sprintf(
+		"the session connected at %s, inside the %s retention window, so the sweep cannot have reaped them",
+		conn.ConnectedAt.UTC().Format(time.RFC3339), window)
 }
 
 // checkMissingStamp judges a connection whose query_chain_mac is NULL.
@@ -952,17 +1036,10 @@ func (s *Store) checkEmptiedChain(ctx context.Context, result *QueryChainResult,
 		return
 	}
 
-	explanation := "no retention window applies to this session's server, so nothing legitimately deletes statements"
-	if window > 0 {
-		explanation = fmt.Sprintf(
-			"the session connected at %s, inside the %s retention window, so the sweep cannot have reaped them",
-			conn.ConnectedAt.UTC().Format(time.RFC3339), window)
-	}
-
 	result.Break = stampBreak(result, conn, fmt.Sprintf(
 		"the connection recorded %d statements and none survive: %s. "+
 			"The session's statements were removed",
-		conn.QueryChainLen, explanation))
+		conn.QueryChainLen, retentionExplanation(conn, window)))
 }
 
 // StatementsPastRetention reports whether the configured query-history window

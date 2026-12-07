@@ -648,7 +648,8 @@ sentinel, which is what keeps the two apart.
   excused, and an excused session is counted as **emptied by retention**
   (`chains_emptied_by_retention`), a count kept disjoint from
   `chains_with_retention_truncated_prefix` ("lost its oldest statements, some
-  survive") because a `DBB_RETENTION_CONNECTIONS_DELETE_AFTER` longer than the statement
+  survive"; the same before-the-cutoff rule applies to a missing prefix, which
+  is a break otherwise — `checkTruncatedPrefix`) because a `DBB_RETENTION_CONNECTIONS_DELETE_AFTER` longer than the statement
   window puts *every* closed session between the two windows in the emptied
   state by design, and one number would bury the other. The same rule, exported
   as `store.StatementsPastRetention`, is what feeds `statements_retained` on
