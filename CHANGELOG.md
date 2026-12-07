@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.37.0](https://github.com/fclairamb/dbbat/compare/v0.36.1...v0.37.0) (2026-12-07)
+
+
+### Features
+
+* **front:** show the usage ping on the Settings page ([#575](https://github.com/fclairamb/dbbat/issues/575)) ([f0e34b0](https://github.com/fclairamb/dbbat/commit/f0e34b0b9e451e488d77acef95d30b01ed0b22f2))
+
+
+### Bug Fixes
+
+* **oracle:** hand a call read past a covered statement back to the relay ([#574](https://github.com/fclairamb/dbbat/issues/574)) ([f8decf7](https://github.com/fclairamb/dbbat/commit/f8decf73cd7b83bc0870437cb804549a0077a3ac))
+* **security:** close the 2026-12-07 scan findings (approval holds, audit chain, SQL Server, proxy hardening) ([#571](https://github.com/fclairamb/dbbat/issues/571)) ([f5792fc](https://github.com/fclairamb/dbbat/commit/f5792fcadecd5b45a2ffaa041d69a605ecb3ee75))
+* thread repeated termination alerts instead of "+N more" ([#565](https://github.com/fclairamb/dbbat/issues/565)) ([05a7904](https://github.com/fclairamb/dbbat/commit/05a790414e24c4d2b8c156f545b38e1b91de17b0))
+
 ## [0.36.1](https://github.com/fclairamb/dbbat/compare/v0.36.0...v0.36.1) (2026-12-07)
 
 
