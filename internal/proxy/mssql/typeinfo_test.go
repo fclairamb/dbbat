@@ -225,3 +225,77 @@ func TestJSONValueForNull(t *testing.T) {
 	assert.Nil(t, jsonValueFor(typeInfo{id: typeInt4}, []byte{1, 0, 0, 0}, true))
 	assert.Nil(t, jsonValueFor(typeInfo{id: typeInt4}, nil, false))
 }
+
+// TestReadPLPValueDoesNotPresizeFromTheDeclaredTotal pins the fix for an
+// allocation amplification: the 8-byte PLP total is client-supplied, so it must
+// never size a buffer. A total larger than the message is refused outright, and
+// a value's capacity is bounded by the bytes actually carried.
+func TestReadPLPValueDoesNotPresizeFromTheDeclaredTotal(t *testing.T) {
+	t.Parallel()
+
+	info := typeInfo{id: typeBigVarBinary, kind: kindPLP}
+
+	t.Run("a total larger than the message is refused", func(t *testing.T) {
+		t.Parallel()
+
+		encoded := appendUint32(appendUint64(nil, 16<<20-1), 0)
+
+		raw, _, _, err := readValue(info, encoded, 0)
+		require.ErrorIs(t, err, ErrTokenTruncated)
+		assert.Nil(t, raw)
+	})
+
+	t.Run("an empty value's capacity is bounded by its input", func(t *testing.T) {
+		t.Parallel()
+
+		// A total of 4 fits in what follows it (the 4-byte terminator), yet no
+		// data chunk comes.
+		encoded := appendUint32(appendUint64(nil, 4), 0)
+
+		raw, isNull, next, err := readValue(info, encoded, 0)
+		require.NoError(t, err)
+		assert.False(t, isNull)
+		assert.Empty(t, raw)
+		assert.LessOrEqual(t, cap(raw), len(encoded))
+		assert.Equal(t, len(encoded), next)
+	})
+
+	t.Run("chunks exceeding a known total are refused", func(t *testing.T) {
+		t.Parallel()
+
+		encoded := appendUint64(nil, 2)
+		encoded = appendUint32(encoded, 3)
+		encoded = append(encoded, 1, 2, 3)
+		encoded = appendUint32(encoded, 0)
+
+		_, _, _, err := readValue(info, encoded, 0)
+		require.ErrorIs(t, err, ErrPLPOverrun)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		total uint64
+	}{
+		{"known total", 6},
+		{"unknown length", plpUnknown},
+	} {
+		t.Run("several chunks with a "+tc.name+" still decode", func(t *testing.T) {
+			t.Parallel()
+
+			encoded := appendUint64(nil, tc.total)
+			encoded = appendUint32(encoded, 2)
+			encoded = append(encoded, 1, 2)
+			encoded = appendUint32(encoded, 3)
+			encoded = append(encoded, 3, 4, 5)
+			encoded = appendUint32(encoded, 1)
+			encoded = append(encoded, 6)
+			encoded = appendUint32(encoded, 0)
+
+			raw, isNull, next, err := readValue(info, encoded, 0)
+			require.NoError(t, err)
+			assert.False(t, isNull)
+			assert.Equal(t, []byte{1, 2, 3, 4, 5, 6}, raw)
+			assert.Equal(t, len(encoded), next)
+		})
+	}
+}

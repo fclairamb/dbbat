@@ -464,6 +464,10 @@ func readTextPtrValue(buf []byte, pos int) ([]byte, bool, int, error) {
 	return buf[pos : pos+size], false, pos + size, nil
 }
 
+// ErrPLPOverrun reports a PLP value whose chunks add up to more bytes than
+// the total it declared.
+var ErrPLPOverrun = errors.New("mssql: PLP chunks exceed the declared total")
+
 // readPLPValue reassembles a partially-length-prefixed value: an 8-byte total
 // (which may be "unknown"), then chunks of a LONG length each, closed by a
 // zero-length chunk.
@@ -479,11 +483,16 @@ func readPLPValue(buf []byte, pos int) ([]byte, bool, int, error) {
 		return nil, true, pos, nil
 	}
 
-	var out []byte
-
-	if total != plpUnknown && total < uint64(maxMessageSize) {
-		out = make([]byte, 0, total)
+	// The total is client-supplied: it never sizes an allocation. A known
+	// total cannot exceed what is left of the message carrying it, and the
+	// chunks cannot add up to more than it; the buffer grows with the bytes
+	// actually read.
+	known := total != plpUnknown
+	if known && total > uint64(len(buf)-pos) {
+		return nil, false, 0, ErrTokenTruncated
 	}
+
+	var out []byte
 
 	for {
 		if pos+4 > len(buf) {
@@ -499,6 +508,10 @@ func readPLPValue(buf []byte, pos int) ([]byte, bool, int, error) {
 
 		if chunk < 0 || pos+chunk > len(buf) {
 			return nil, false, 0, ErrTokenTruncated
+		}
+
+		if known && uint64(len(out)+chunk) > total {
+			return nil, false, 0, ErrPLPOverrun
 		}
 
 		out = append(out, buf[pos:pos+chunk]...)
