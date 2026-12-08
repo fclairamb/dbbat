@@ -425,9 +425,12 @@ func (n *SlackNotifier) replyInRenewalThread(ctx context.Context, ev GrantReques
 }
 
 // renewalText is the one-line thread reply for an auto-approved renewal.
+// It names the requester without mentioning them: a renewal is purely
+// informational, and an automated client renewing on every stack would
+// otherwise ping its owner on each reply.
 func renewalText(ev GrantRequestEvent, publicURL string) string {
 	text := fmt.Sprintf("⚡ renewed by %s for %s",
-		slackMention(ev.RequesterSlackID, userLabel(ev.Requester)),
+		EscapeSlackText(userLabel(ev.Requester)),
 		formatDuration(ev.Definition.DurationSeconds))
 
 	if j := strings.TrimSpace(ev.Request.Justification); j != "" {
