@@ -133,6 +133,9 @@ func (n *SlackNotifier) claimTerminationThread(key terminationThreadKey) (*termi
 	}
 
 	now := time.Now()
+	if n.terminationNow != nil {
+		now = n.terminationNow()
+	}
 
 	n.terminationMu.Lock()
 	defer n.terminationMu.Unlock()
