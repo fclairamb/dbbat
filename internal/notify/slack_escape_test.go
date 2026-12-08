@@ -73,6 +73,17 @@ func TestRenewalText_EscapesUnlinkedUsername(t *testing.T) {
 	require.Contains(t, text, "&lt;!here&gt;")
 }
 
+func TestRenewalText_DoesNotMentionLinkedRequester(t *testing.T) {
+	t.Parallel()
+
+	ev := renewalEvent("x")
+	ev.RequesterSlackID = "U123ABC"
+
+	text := renewalText(ev, "https://dbbat.example")
+	require.NotContains(t, text, "<@U123ABC>")
+	require.Contains(t, text, "renewed by alice for")
+}
+
 func TestMainSectionText_EscapesUserSuppliedFields(t *testing.T) {
 	t.Parallel()
 
