@@ -147,6 +147,9 @@ type SlackNotifier struct {
 	// constant directly so a test can shrink it instead of waiting out a real
 	// 10 minutes.
 	terminationWindow time.Duration
+	// terminationNow is the clock of the termination threads (nil = time.Now);
+	// tests set it to step past the window without sleeping.
+	terminationNow func() time.Time
 
 	terminationMu      sync.Mutex
 	terminationThreads map[terminationThreadKey]*terminationThread

@@ -260,13 +260,18 @@ func TestNotifyTermination_WindowClosedStartsNewThread(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeSlack(t)
-	n := newTestTerminationNotifier(f, true, 30*time.Millisecond)
+	n := newTestTerminationNotifier(f, true, time.Minute)
+
+	// A fake clock: with the wall clock and a short window, a slow CI runner
+	// closed the window between the first two calls (CI run 48115006589).
+	now := time.Now()
+	n.terminationNow = func() time.Time { return now }
 
 	ev := sampleTerminationEvent()
 
 	n.NotifyTermination(context.Background(), ev)
 	n.NotifyTermination(context.Background(), ev)
-	time.Sleep(60 * time.Millisecond)
+	now = now.Add(2 * time.Minute)
 	n.NotifyTermination(context.Background(), ev)
 
 	require.Equal(t, []string{"", "1.2", ""}, threadTSs(f))
