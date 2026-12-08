@@ -5,8 +5,8 @@
 
 ### Bug Fixes
 
-* **deps:** update module github.com/modelcontextprotocol/go-sdk to v1.9.1 ([#578](https://github.com/fclairamb/dbbat/issues/578)) ([5a21ce0](https://github.com/fclairamb/dbbat/commit/5a21ce028671302b2c94a66703e57d763ca05eda))
-* name the requester on a renewal reply instead of mentioning them ([#580](https://github.com/fclairamb/dbbat/issues/580)) ([fd88dd2](https://github.com/fclairamb/dbbat/commit/fd88dd21c583eeb1dc1e21f8ffdf2c455d6b1375))
+* **slack:** an auto-approved grant renewal reply names the requester instead of mentioning them, so an automated client that renews grants on every stack no longer pings its owner each time ([#580](https://github.com/fclairamb/dbbat/issues/580)) ([fd88dd2](https://github.com/fclairamb/dbbat/commit/fd88dd21c583eeb1dc1e21f8ffdf2c455d6b1375))
+* **deps:** update the MCP Go SDK to v1.9.1 ([#578](https://github.com/fclairamb/dbbat/issues/578)) ([5a21ce0](https://github.com/fclairamb/dbbat/commit/5a21ce028671302b2c94a66703e57d763ca05eda))
 
 ## [0.37.0](https://github.com/fclairamb/dbbat/compare/v0.36.1...v0.37.0) (2026-12-07)
 
