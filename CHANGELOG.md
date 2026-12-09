@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.2](https://github.com/fclairamb/dbbat/compare/v0.37.1...v0.37.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** update parquet-go to v0.33.1, and build with Go 1.27.5 (toolchain and Docker image) ([#584](https://github.com/fclairamb/dbbat/issues/584), [#583](https://github.com/fclairamb/dbbat/issues/583), [#581](https://github.com/fclairamb/dbbat/issues/581)) ([7e59745](https://github.com/fclairamb/dbbat/commit/7e59745834e5d020f98f7edcbf29b4918f59f2ea), [7c23f53](https://github.com/fclairamb/dbbat/commit/7c23f53), [b8894c6](https://github.com/fclairamb/dbbat/commit/b8894c6))
+
 ## [0.37.1](https://github.com/fclairamb/dbbat/compare/v0.37.0...v0.37.1) (2026-12-08)
 
 
