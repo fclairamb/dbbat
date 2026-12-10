@@ -352,14 +352,7 @@ func TestHandleJDBCExec_ParksOnAnApprovalPattern(t *testing.T) {
 	}
 
 	// A human approves, and only then does the handler let it through.
-	approver := uuid.New()
-	require.True(t, registry.Resolve(approval.Decision{
-		QueryUID: pending.UID,
-		Status:   store.ApprovalApproved,
-		By:       &approver,
-		ByName:   "an approver",
-		At:       time.Now(),
-	}))
+	releaseHold(t, registry, pending.UID, store.ApprovalApproved, "")
 
 	select {
 	case err := <-done:
@@ -405,15 +398,7 @@ func TestHandleJDBCExec_DeniedIsRefused(t *testing.T) {
 		return true
 	}, 10*time.Second, 10*time.Millisecond)
 
-	approver := uuid.New()
-	require.True(t, registry.Resolve(approval.Decision{
-		QueryUID: pending.UID,
-		Status:   store.ApprovalDenied,
-		By:       &approver,
-		ByName:   "an approver",
-		Reason:   "not on a Friday",
-		At:       time.Now(),
-	}))
+	releaseHold(t, registry, pending.UID, store.ApprovalDenied, "not on a Friday")
 
 	select {
 	case err := <-done:
