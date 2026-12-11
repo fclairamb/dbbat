@@ -374,14 +374,20 @@ func releaseHold(t *testing.T, registry *approval.Registry, uid uuid.UUID, statu
 	t.Helper()
 
 	approver := uuid.New()
-	require.True(t, registry.Resolve(approval.Decision{
+	decision := approval.Decision{
 		QueryUID: uid,
 		Status:   status,
 		By:       &approver,
 		ByName:   "an approver",
 		Reason:   reason,
 		At:       time.Now(),
-	}))
+	}
+
+	// The gate persists the pending row before it registers the hold, so a
+	// test that saw the row can get here first: retry until the hold exists.
+	// A Resolve that finds no hold changes nothing.
+	require.Eventually(t, func() bool { return registry.Resolve(decision) },
+		10*time.Second, 10*time.Millisecond, "the hold was never registered")
 }
 
 // requireReleased asserts the handler returned, without error, once released.
