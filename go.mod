@@ -27,7 +27,7 @@ require (
 	github.com/knadh/koanf/providers/structs v1.0.1
 	github.com/knadh/koanf/v2 v2.4.1
 	github.com/microsoft/go-mssqldb v1.12.0
-	github.com/moby/moby/api v1.57.0
+	github.com/moby/moby/api v1.57.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/parquet-go/parquet-go v0.33.1
 	github.com/sijms/go-ora/v3 v3.0.1
@@ -42,7 +42,7 @@ require (
 	github.com/uptrace/bun/driver/pgdriver v1.3.0
 	github.com/urfave/cli/v3 v3.14.0
 	github.com/xdg-go/scram v1.4.0
-	go.mongodb.org/mongo-driver/v2 v2.10.1
+	go.mongodb.org/mongo-driver/v2 v2.11.0
 	gocloud.dev v0.50.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/oauth2 v0.38.0
