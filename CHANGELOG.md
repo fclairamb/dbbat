@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.37.3](https://github.com/fclairamb/dbbat/compare/v0.37.2...v0.37.3) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.37.4 ([#586](https://github.com/fclairamb/dbbat/issues/586)) ([5bceee7](https://github.com/fclairamb/dbbat/commit/5bceee7a44a88fa5a042e0103ffc878ea98abfa8))
+* **deps:** update module github.com/moby/moby/api to v1.57.1 ([#591](https://github.com/fclairamb/dbbat/issues/591)) ([90fc306](https://github.com/fclairamb/dbbat/commit/90fc3060aeea4574c94c233b0291d104f0187edf))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.0 ([#595](https://github.com/fclairamb/dbbat/issues/595)) ([923738b](https://github.com/fclairamb/dbbat/commit/923738b7237326c354953028e3bb94c26e1c26c1))
+* **deps:** update module go.mongodb.org/mongo-driver/v2 to v2.10.2 ([#590](https://github.com/fclairamb/dbbat/issues/590)) ([3008ec0](https://github.com/fclairamb/dbbat/commit/3008ec0e792cad25a0b2a12f61e6fbf637d27aaf))
+* **deps:** update module go.mongodb.org/mongo-driver/v2 to v2.11.0 ([#593](https://github.com/fclairamb/dbbat/issues/593)) ([a1a03e8](https://github.com/fclairamb/dbbat/commit/a1a03e87581c44a601a0fd0d31d9fbd5f20c03f6))
+* **deps:** update module golang.org/x/crypto to v0.61.0 ([#594](https://github.com/fclairamb/dbbat/issues/594)) ([14d70e5](https://github.com/fclairamb/dbbat/commit/14d70e56309deea2ddf57a8df3b3c1dc0703a8b3))
+
 ## [0.37.2](https://github.com/fclairamb/dbbat/compare/v0.37.1...v0.37.2) (2026-12-09)
 
 
