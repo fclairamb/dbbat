@@ -1869,8 +1869,11 @@ and the mid-stream limit check was skipped for the rest of the fetch. Now:
   known (REF CURSOR and cursor-learning fetches), a QueryResult whose rows sit
   behind a ROW_HEADER dbbat cannot read. Its end is at most held. The one
   exception is a query that returned no row: a QueryResult whose describe
-  records parse and carry no ROW_HEADER for their column count, with the status
-  object behind the describe reporting zero rows fetched, completes there;
+  records parse and carry no ROW_HEADER for their column count completes there,
+  held unless the status object sits immediately behind the describe — exactly
+  where the describe's trailer (and, if present, one return-parameters message)
+  ends — and reports zero rows fetched. A status object anywhere further on may
+  be inside row values behind a ROW_HEADER dbbat did not read, so it is held;
 - otherwise (a LOB or LONG fetch whose rows dbbat cannot walk, a row the
   packet boundary cut, no row stream at all) the end is **held**
   (`holdFetchEnd`): the call stays pending and completes at the client's next
