@@ -212,7 +212,9 @@ func TestUploadDeletedAfterTheKeyIsRecordedToleratesAClearFailure(t *testing.T) 
 
 // When the object of a capture deleted mid-upload cannot be removed, the key
 // stays (the capture remains addressable and deletable) and nothing retries.
-func TestUploadDeletedButObjectUndeletableKeepsTheKey(t *testing.T) { // not parallel: chmods the bucket
+func TestUploadDeletedButObjectUndeletableKeepsTheKey(t *testing.T) {
+	t.Parallel()
+
 	u, spool, bucketDir, rec := raceUploader(t)
 
 	uid := uuid.New()
@@ -225,10 +227,10 @@ func TestUploadDeletedButObjectUndeletableKeepsTheKey(t *testing.T) { // not par
 
 	rec.onSet = func(uuid.UUID) {
 		_ = os.Remove(path)
-		require.NoError(t, os.Chmod(objectDir, 0o500)) //nolint:gosec // test: make the object undeletable
+		require.NoError(t, os.Chmod(objectDir, 0o500))
 	}
 
-	t.Cleanup(func() { _ = os.Chmod(objectDir, 0o700) }) //nolint:gosec // test cleanup
+	t.Cleanup(func() { _ = os.Chmod(objectDir, 0o700) })
 
 	_, err := u.upload(t.Context(), uid)
 	require.ErrorIs(t, err, errDeletedDuringUpload)
@@ -240,7 +242,9 @@ func TestUploadDeletedButObjectUndeletableKeepsTheKey(t *testing.T) { // not par
 
 // A final failure to record the key whose object then cannot be removed
 // either is still reported as the recording failure.
-func TestUploadKeyFailureWithAnUndeletableObject(t *testing.T) { // not parallel: chmods the bucket
+func TestUploadKeyFailureWithAnUndeletableObject(t *testing.T) {
+	t.Parallel()
+
 	u, spool, bucketDir, rec := raceUploader(t)
 	rec.fail = assert.AnError
 
@@ -253,10 +257,10 @@ func TestUploadKeyFailureWithAnUndeletableObject(t *testing.T) { // not parallel
 	objectDir := filepath.Dir(filepath.Join(bucketDir, filepath.FromSlash(u.Key(uid, when))))
 
 	rec.onSet = func(uuid.UUID) {
-		require.NoError(t, os.Chmod(objectDir, 0o500)) //nolint:gosec // test: make the object undeletable
+		require.NoError(t, os.Chmod(objectDir, 0o500))
 	}
 
-	t.Cleanup(func() { _ = os.Chmod(objectDir, 0o700) }) //nolint:gosec // test cleanup
+	t.Cleanup(func() { _ = os.Chmod(objectDir, 0o700) })
 
 	_, err := u.upload(t.Context(), uid)
 	require.ErrorIs(t, err, assert.AnError)
