@@ -767,3 +767,118 @@ func extractORAMessage(data []byte) string {
 
 	return strings.TrimSpace(string(data[idx:end]))
 }
+
+// noDataDiagnostic is the text a server's ORA-01403 status object carries.
+var noDataDiagnostic = []byte("ORA-01403")
+
+// maxNoDataDiagnosticTrail bounds what may follow the printable ORA-01403
+// diagnostic before the payload ends. Measured on every recording in testdata/
+// that ends a fetch this way: the "\n" Oracle closes the message with, plus one
+// more byte on python-oracledb thin and the OCI clients.
+const maxNoDataDiagnosticTrail = 2
+
+// fetchEnd is what a QueryResult (func=0x10) or continuation (func=0x06)
+// payload says about the end of the fetch it belongs to.
+type fetchEnd int
+
+const (
+	// fetchEndNone: the payload does not end on the end-of-fetch status.
+	fetchEndNone fetchEnd = iota
+
+	// fetchEndUnproven: the payload ends on the end-of-fetch status, but the
+	// rows ahead of it could not be walked to it, so its bytes may be the tail
+	// of a row value the packet boundary cut. The call is held (see
+	// session.holdFetchEnd), not completed.
+	fetchEndUnproven
+
+	// fetchEndProven: the payload ends on the end-of-fetch status, and it sits
+	// behind the rows, past every byte read as a row value.
+	fetchEndProven
+)
+
+// readFetchEnd reads the end of a fetch off the server's end-of-fetch status
+// object: a summary object reporting ORA-01403 whose diagnostic closes the
+// payload.
+//
+// It replaces a search for the text "ORA-01403" anywhere in the packet, which a
+// grant holder could satisfy with a value of their own — `SELECT 'ORA-01403'
+// FROM dual`, or a stored row carrying it — and so end the call while the
+// server was still streaming: the statement clock stopped, row capture stopped
+// without results_truncated, and the mid-stream limit check was skipped for the
+// rest of the fetch.
+//
+// What the status object has to be is what the protocol sets and a row value
+// in the middle of a payload cannot:
+//
+//   - it decodes as a summary object in the encoding the session speaks, reports
+//     1403, and passes plausibleStatusOER's bounds (call status, sequence,
+//     cursor id);
+//   - the ORA-01403 diagnostic follows its fields and is the last thing in the
+//     payload. A value of the result set is always followed by the server's own
+//     trailer, so its bytes can only close a payload whose response the packet
+//     boundary cut — and then more of that response follows.
+//
+// It is proven when, on top of that, it starts at or after where the row stream
+// stopped (rows.offset) and the stream stopped on the protocol's own boundary
+// (rows.clean): no byte read as a row value can then be part of it. Otherwise —
+// a row the walk could not follow, a LOB or LONG fetch whose framing is not
+// read, a stream cut by the packet boundary — it is only unproven, and the caller
+// holds the call rather than completing it.
+//
+// Measured on the corpus: every func 0x10 / 0x06 packet whose text used to
+// match carries exactly one such object, and each of them is read as an end of
+// fetch, proven or held (TestDumpReplay_EndOfFetchIsReadFromTheStatusObject).
+func readFetchEnd(shape oerShape, payload []byte, rows rowStreamEnd) fetchEnd {
+	tryCompressed := !shape.tailLearned || !shape.fixedWidth
+	verdict := fetchEndNone
+
+	for i := range payload {
+		if payload[i] != byte(TTCFuncOERR) {
+			continue
+		}
+
+		closes := false
+
+		if tryCompressed {
+			info, rest := decodeOERFieldsAt(payload, i)
+			closes = noDataStatusClosesPayload(payload, info, rest)
+		}
+
+		if !closes {
+			info, rest := decodeOERFixedFieldsAt(shape, payload, i)
+			closes = noDataStatusClosesPayload(payload, info, rest)
+		}
+
+		if !closes {
+			continue
+		}
+
+		if rows.clean && i >= rows.offset {
+			return fetchEndProven
+		}
+
+		verdict = fetchEndUnproven
+	}
+
+	return verdict
+}
+
+// noDataStatusClosesPayload is readFetchEnd's test of one candidate decode
+// whose fields end at payload[rest].
+func noDataStatusClosesPayload(payload []byte, info *oerInfo, rest int) bool {
+	if info == nil || info.ErrorCode != oraNoDataFound || !plausibleStatusOER(info) || rest > len(payload) {
+		return false
+	}
+
+	idx := findBytes(payload[rest:], noDataDiagnostic)
+	if idx < 0 {
+		return false
+	}
+
+	end := rest + idx
+	for end < len(payload) && payload[end] >= 0x20 && payload[end] <= 0x7e {
+		end++
+	}
+
+	return len(payload)-end <= maxNoDataDiagnosticTrail
+}

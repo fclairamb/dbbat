@@ -2480,6 +2480,11 @@ func (s *session) interceptClientMessage(pkt *TNSPacket) (blocked bool) {
 	// oerSummary.CallNumber.
 	named := s.observeClientCallNumber(ttcPayload)
 
+	// A client message is the proof the reply before it has ended, so a held
+	// end of fetch was the end: the call completes here, on the same evidence
+	// enforceMidStreamLimits answers a held refusal on. See holdFetchEnd.
+	s.completeHeldFetch()
+
 	// The client's own define block is the only place the LOB reading of the
 	// rows about to arrive is stated, so it is read here, before the frame is
 	// forwarded and long before those rows come back. See learnLOBRowShape.
@@ -3245,6 +3250,9 @@ func (s *session) interceptUpstreamMessage(pkt *TNSPacket) {
 	s.trackerMu.Lock()
 	defer s.trackerMu.Unlock()
 
+	// More of a response after a held end of fetch: it was not the end.
+	s.resumeHeldFetch()
+
 	funcCode, err := parseTTCFunctionCode(pkt.Payload)
 	if err != nil {
 		return
@@ -3797,11 +3805,15 @@ func (s *session) handleContinuation(ttcPayload []byte) {
 
 	columns := s.tracker.pendingQuery.cursor.columns
 	numCols := len(columns)
+	shape := s.oerShapeSnapshot()
+	rowsEnd := noRowStream
 
 	if numCols > 0 {
-		rows := parseContinuationRows(
+		var rows [][]interface{}
+
+		rows, rowsEnd = parseContinuationRowsTo(
 			ttcPayload, numCols, s.tracker.pendingQuery.lastRow, rowColumnTypes(columns),
-			s.oerShapeSnapshot(), s.pendingLOBRowShape())
+			shape, s.pendingLOBRowShape())
 
 		for _, row := range rows {
 			s.captureRow(columns, row)
@@ -3818,10 +3830,9 @@ func (s *session) handleContinuation(ttcPayload []byte) {
 		}
 	}
 
-	// Check for ORA-01403 (no data found) which signals end of data
-	if findBytes(ttcPayload, []byte("ORA-01403")) >= 0 {
-		s.completeQuery(nil, nil)
-	}
+	// End of data is the ORA-01403 status object behind the rows, never the
+	// text alone: a row value can carry it (readFetchEnd).
+	s.endFetch(readFetchEnd(shape, ttcPayload, rowsEnd))
 }
 
 // rowStreamActive reports whether the session is in the middle of streaming a
