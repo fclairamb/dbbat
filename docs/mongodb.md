@@ -377,8 +377,15 @@ a supported server never send them — dbbat advertises `maxWireVersion` 21. The
 
 ## Query Logging & Result Capture
 
-- `Query.SQLText` = command name + canonical Extended JSON of the kind-0 body
-  (truncated). `Parameters` may carry `lsid`/`txnNumber`.
+- `Query.SQLText` = command name + canonical Extended JSON of the kind-0 body,
+  with each kind-1 document sequence merged in as `"<identifier>":[<docs>]`
+  (`renderCommand` in `result.go`), truncated to 8 KB on a rune boundary.
+  `Parameters` may carry `lsid`/`txnNumber`. Credential commands (`saslStart`,
+  `saslContinue`, `authenticate`) are recorded as `<name> (redacted)`.
+- Approval patterns match the **untruncated** rendering, sequences included, so
+  neither padding past 8 KB nor a value carried only in `documents`/`updates`/
+  `deletes` gets a command past its hold. The full rendering is built only when
+  the grant has approval patterns; the hold records the truncated text.
 - `RowsAffected` from the reply's `nModified`/`n`.
 - Result rows from `cursor.firstBatch` / `cursor.nextBatch`, each BSON document
   re-encoded as Extended JSON into `query_rows`. `getMore` replies are attributed
