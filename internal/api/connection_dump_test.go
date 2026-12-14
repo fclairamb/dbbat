@@ -436,10 +436,59 @@ func TestDeleteConnectionDump_WritesAnAuditEntry(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, admin.UID, *actor)
 
+	// Only the spool copy was removed while blob storage is configured: an
+	// upload of it may have been running, and the entry says so.
+	require.Equal(t, true, local["upload_may_be_in_flight"])
+
 	remote := byUID[remoteConn.UID.String()]
 	require.Equal(t, []any{"remote"}, remote["locations"])
 	require.Equal(t, key, remote["key"])
 	require.InDelta(t, len("remote-capture-bytes"), remote["size_bytes"], 0)
+	require.NotContains(t, remote, "upload_may_be_in_flight")
+}
+
+// TestDeleteConnectionDump_SpoolAndKeyBothGo is the state an upload passes
+// through between recording its key and dropping the spool file: a delete
+// landing there removes both copies and clears the key, and says nothing about
+// an upload in flight since the key was already there.
+func TestDeleteConnectionDump_SpoolAndKeyBothGo(t *testing.T) {
+	t.Parallel()
+
+	server, dataStore := setupTestServer(t)
+	suffix := "dumpboth"
+
+	admin := createTestUser(t, dataStore, "admin-"+suffix, "adminpass123", []string{store.RoleAdmin})
+	token := loginUser(t, server, "admin-"+suffix, "adminpass123")
+	db := createTestDBEntry(t, dataStore, "db_"+suffix, true)
+
+	conn, err := dataStore.CreateConnection(t.Context(), admin.UID, db.UID, "10.1.1.3")
+	require.NoError(t, err)
+
+	spool, uploader := enableDumpStorage(t, server, dataStore)
+	key := uploadCapture(t, dataStore, uploader, spool, conn.UID, "remote-bytes")
+
+	// The spool copy is back, as if the uploader had not removed it yet.
+	path := filepath.Join(spool, conn.UID.String()+dump.FileExt)
+	require.NoError(t, os.WriteFile(path, []byte("spool"), 0o600))
+
+	router := newDumpTestRouter(server)
+	require.Equal(t, http.StatusNoContent,
+		doDumpRequest(router, http.MethodDelete, token, conn.UID.String()).Code)
+
+	require.False(t, captureFileExists(t, path))
+
+	_, err = uploader.Stat(t.Context(), key)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	got, err := dataStore.GetConnectionByUID(t.Context(), conn.UID)
+	require.NoError(t, err)
+	require.Empty(t, got.DumpKey)
+
+	entries := dumpDeletedEntries(t, dataStore)
+	require.Len(t, entries, 1)
+	require.Equal(t, []any{"local", "remote"}, entries[0]["locations"])
+	require.Equal(t, key, entries[0]["key"])
+	require.NotContains(t, entries[0], "upload_may_be_in_flight")
 }
 
 func TestDeleteConnectionDump_FailureWritesNoEntry(t *testing.T) {
