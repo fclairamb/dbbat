@@ -75,6 +75,10 @@ func (f *file) failure() error {
 // digests is fetched whole up to LegacyWholeObjectLimit and read unchecked
 // above it. legacyLimit is LegacyWholeObjectLimit outside tests.
 func open(ctx context.Context, b *blob.Bucket, o Object, legacyLimit int64) (*file, error) {
+	if !ValidKey(o.Key) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidKey, o.Key)
+	}
+
 	switch {
 	case o.Size <= WholeObjectLimit:
 		return openWhole(ctx, b, o)
@@ -290,6 +294,10 @@ func readQueryRows(
 // Download returns the whole object, hash checked. An object without a hash
 // is never served unchecked: it is ErrHashMismatch.
 func Download(ctx context.Context, b *blob.Bucket, o Object) ([]byte, error) {
+	if !ValidKey(o.Key) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidKey, o.Key)
+	}
+
 	if o.SHA256 == "" {
 		return nil, fmt.Errorf("%w: %s has no sealed SHA-256", ErrHashMismatch, o.Key)
 	}

@@ -7,8 +7,10 @@
 package archive
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -67,7 +69,24 @@ func RowsKey(disconnectedAt time.Time, serverUID, connectionUID uuid.UUID) strin
 		SchemaVersion, disconnectedAt.UTC().Format("2006-01-02"), serverUID, connectionUID)
 }
 
-// ValidKey reports whether a key only uses the allowed charset.
-func ValidKey(key string) bool { return keyPattern.MatchString(key) }
+// ErrInvalidKey is a key outside the archive charset or shape. It is refused
+// before any bucket call: the key may come from a tampered store.
+var ErrInvalidKey = errors.New("invalid archive object key")
+
+// ValidKey reports whether a key only uses the allowed charset and is a plain
+// relative path: no leading '/', no empty, '.' or '..' segment.
+func ValidKey(key string) bool {
+	if !keyPattern.MatchString(key) {
+		return false
+	}
+
+	for _, seg := range strings.Split(key, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+
+	return true
+}
 
 func uidBytes(u uuid.UUID) [16]byte { return u }
