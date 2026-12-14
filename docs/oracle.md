@@ -1841,10 +1841,42 @@ For large result sets, additional rows arrive in separate Data packets with func
 [func=0x06] [header ~13 bytes]
 [row data: same length-prefixed format]
 [0x07 separators between rows]
-[0x08 footer or ORA-01403 end marker]
+[0x08 footer, or the status object that ends the call]
 ```
 
-The `ORA-01403: no data found` string appears in the **last** continuation packet and signals end of the result set. This is not an error — it's Oracle's normal end-of-data indicator.
+The **last** packet of a fetch closes on the server's end-of-fetch status: a
+summary object (func `0x04`) reporting ORA-01403, followed by its
+`ORA-01403: no data found` diagnostic, which is the last thing in the payload.
+This is not an error — it's Oracle's normal end-of-data indicator.
+
+dbbat reads it off that object, never off the text alone (`readFetchEnd`). It
+used to search the whole payload for `ORA-01403`, and row values sit in that
+same payload: `SELECT 'ORA-01403' FROM dual`, or a stored row carrying the
+text, completed the caller's own query while the server was still streaming —
+the statement clock stopped, row capture stopped without `results_truncated`,
+and the mid-stream limit check was skipped for the rest of the fetch. Now:
+
+- the object must decode in the session's encoding (compressed for the thin
+  clients, fixed-width for OCI), report 1403 and pass the cursor/sequence
+  bounds of `plausibleStatusOER`, and its diagnostic must close the payload
+  (a row value is always followed by the server's own trailer);
+- it **completes** the call when it also sits at or after where the row stream
+  stopped, on a stream that stopped on the protocol's own boundary — no byte
+  read as a row value can be part of it;
+- otherwise (a LOB or LONG fetch whose rows dbbat cannot walk, a row the
+  packet boundary cut) the end is **held** (`holdFetchEnd`): the statement
+  clock stops, the call stays pending and completes at the client's next
+  message with its duration measured to that packet, and any further upstream
+  packet before then undoes the hold and re-arms the clock from the
+  statement's start.
+
+Measured on the corpus (`TestDumpReplay_EndOfFetchIsReadFromTheStatusObject`):
+every QueryResult and continuation packet the text search ended a call on
+still ends it at the same packet, 242 proven and 12 held. dbbat still reads
+each upstream TNS packet on its own and does not reassemble a response split
+across packets, so a packet that *starts* inside a row value remains readable
+as whatever its first byte says; that limitation is not specific to this
+check.
 
 #### Row data format
 
@@ -2400,7 +2432,8 @@ either driver's error handling.
 **The fix is to wait for a boundary the client vouches for.** There is no
 predicate to be had on the response leg: `parseContinuationRows` is a
 best-effort scanner, `handleContinuation` recognises the end of a batch only by
-finding the *text* `ORA-01403`, and `handleResponse` needs `rowStreamActive()`
+the ORA-01403 status object closing a packet (and only *holds* the call when it
+cannot walk the rows to it), and `handleResponse` needs `rowStreamActive()`
 precisely because a leading byte is not a reliable message type mid-stream. A
 boundary inferred from those would be wrong exactly where it matters. But the
 client announces one for free: **a client that sends its next TTC op has, by
