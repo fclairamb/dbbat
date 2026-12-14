@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/fclairamb/dbbat/internal/proxy/shared"
 	"github.com/fclairamb/dbbat/internal/store"
 )
 
@@ -143,4 +144,54 @@ func TestValidateGrantDefinitionPatterns(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 		require.Equal(t, "VALIDATION_ERROR", resp["code"])
 	})
+}
+
+// TestValidatePatternsWarnsOnStartAnchoredPattern is the 2026-12-14 scan's M1:
+// a pattern anchored with `^` only sees the first statement of a batch, a
+// PL/SQL block or a CTE, so the endpoint flags it. It is a warning, never an
+// error: the pattern still validates and is matched as written. The handler
+// touches no store, so it is wired bare (no login, no database).
+func TestValidatePatternsWarnsOnStartAnchoredPattern(t *testing.T) {
+	t.Parallel()
+
+	gin.SetMode(gin.TestMode)
+
+	router := gin.New()
+	router.POST("/api/v1/grant-definitions/validate-patterns", (&Server{}).handleValidateGrantDefinitionPatterns)
+
+	body := map[string]any{
+		"patterns": []string{`(?i)^\s*DELETE\s+FROM`, `(?i)\bDELETE\s+FROM\b`, "(unclosed"},
+		"queries":  []string{"DELETE FROM users"},
+	}
+
+	w, resp := doJSON(t, router, http.MethodPost, "/api/v1/grant-definitions/validate-patterns", "", body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	patterns, ok := resp["patterns"].([]any)
+	require.True(t, ok)
+	require.Len(t, patterns, 3)
+
+	anchored, ok := patterns[0].(map[string]any)
+	require.True(t, ok)
+	require.Empty(t, anchored["error"], "an anchored pattern still compiles")
+	require.Equal(t, shared.ApprovalPatternStartAnchoredWarning, anchored["warning"])
+
+	bounded, ok := patterns[1].(map[string]any)
+	require.True(t, ok)
+	require.Empty(t, bounded["error"])
+	require.NotContains(t, bounded, "warning", "a word-boundary pattern has no warning")
+
+	broken, ok := patterns[2].(map[string]any)
+	require.True(t, ok)
+	require.NotEmpty(t, broken["error"])
+	require.NotContains(t, broken, "warning", "a compile error is not also a warning")
+
+	queries, ok := resp["queries"].([]any)
+	require.True(t, ok)
+	require.Len(t, queries, 1)
+
+	matched, ok := queries[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, matched["matched"], "the anchored pattern is still matched as written")
+	require.Equal(t, `(?i)^\s*DELETE\s+FROM`, matched["matched_pattern"])
 }

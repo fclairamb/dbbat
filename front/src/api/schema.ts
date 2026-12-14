@@ -3736,6 +3736,14 @@ export interface components {
              *     swallows with only a warning log.
              */
             error?: string;
+            /**
+             * @description Present when the pattern compiles but is anchored at the start
+             *     with `^` or `\A` (after optional inline flags). Such a pattern
+             *     only sees the first statement of a SQL Server batch, an Oracle
+             *     PL/SQL block or a PostgreSQL CTE; use word boundaries (`\b`)
+             *     instead. A warning never blocks a save.
+             */
+            warning?: string;
         };
         QueryValidationResult: {
             query: string;
