@@ -38,6 +38,6 @@ Scanning the batch's literals for the keyword would not close it: the text can b
 
 - Whether `queries` has a place for per-statement notes, or whether the marker would need a column. If it needs a migration, drop step 3 from this spec and file it separately.
 
-## Open questions
+## Resolved open questions
 
-- Should `block_opaque_dynamic_sql` be on by default for new definitions? Recommended: no. It would refuse ordinary stored-procedure-style application code under full write; keep it opt-in and say so in the form.
+- `block_opaque_dynamic_sql` is off by default for new definitions: it stays opt-in, and the form says why (it would refuse ordinary stored-procedure-style application code under full write). (autopilot: recommended answer)

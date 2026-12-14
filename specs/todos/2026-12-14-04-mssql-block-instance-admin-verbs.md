@@ -32,6 +32,6 @@ The MySQL proxy refuses the equivalent statements under every grant (`mysqlBlock
 - `DBCC SHRINKDATABASE(x)` is refused under `read_only` and allowed under full write.
 - Positive control: `SELECT shutdown, reconfigure FROM t`, `SELECT [shutdown] FROM t`, `SELECT 'SHUTDOWN'` and `DECLARE @shutdown int` stay allowed under every grant.
 
-## Open questions
+## Resolved open questions
 
-- Should every `DBCC` subcommand be refused under `read_only`, or only an allowlist of known-read ones kept? Recommended: refuse all `DBCC` under `read_only`/`block_ddl` except `SHOW_STATISTICS`, `USEROPTIONS`, `SQLPERF`, `INPUTBUFFER` and `OPENTRAN`, and allow everything under full write.
+- Refuse every `DBCC` subcommand under `read_only`/`block_ddl` except `SHOW_STATISTICS`, `USEROPTIONS`, `SQLPERF`, `INPUTBUFFER` and `OPENTRAN`; allow everything under full write. (autopilot: recommended answer)

@@ -35,6 +35,6 @@ The static controls are not affected (they scan every statement), but the four-e
 - Positive control: a lone `SELECT` and a statement mentioning `delete` only inside a string literal are not held by the word-boundary pattern under the comment-stripped copy (check what the literal case does today and pin it).
 - `internal/api/grant_definition_patterns_test.go`: an anchored pattern returns a warning and still validates; a word-boundary pattern returns none.
 
-## Open questions
+## Resolved open questions
 
-- Should a `^` pattern be rewritten silently (for example compiled with `(?m)` over a newline-joined split)? Recommended: no. Keep patterns literal (what the operator writes is what is matched), split where sound, and warn otherwise.
+- Do not rewrite `^` patterns silently. Keep patterns literal (what the operator writes is what is matched), match per statement where splitting is sound, and warn on `^` otherwise. (autopilot: recommended answer)
