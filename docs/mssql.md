@@ -608,6 +608,32 @@ does not fail closed on a literal left open: under a full-write grant that is th
 server's syntax error to report. Both keywords are also in the `read_only` list,
 and `RESTORE` in the `block_ddl` one.
 
+### `SHUTDOWN`, `RECONFIGURE` and administrative `DBCC`
+
+Every dbbat session shares the server's upstream login, and when that login
+holds server-level permissions (`sysadmin`, `serveradmin`) the instance verbs
+act on the whole instance, not on the database a grant is scoped to.
+`shared.ValidateMSSQLBatch` therefore refuses:
+
+- `SHUTDOWN` (with or without `WITH NOWAIT`) and `RECONFIGURE` (with or without
+  `WITH OVERRIDE`) under **every** grant, full write included, with
+  `shared.ErrMSSQLPatternBlocked` (`mssqlBlockedStatements`);
+- `DBCC` under `read_only` (`ErrReadOnlyViolation`) and `block_ddl`
+  (`ErrDDLBlocked`), except the subcommands that only read: `SHOW_STATISTICS`,
+  `USEROPTIONS`, `SQLPERF`, `INPUTBUFFER` and `OPENTRAN`. Full write allows every
+  `DBCC`.
+
+The verbs only count where a statement starts (`mssqlAtStatementStart`), so a
+column, alias or table named `shutdown` stays a read. T-SQL needs no separator,
+so "where a statement starts" is decided the other way round: a verb is *not* a
+statement start only behind an operator, a `,`, a `(` or a word that expects an
+operand or a name (`SELECT`, `AS`, `FROM`, `WHERE`, `AND`, `SET`, `EXEC`, …).
+Anywhere else it counts, which fails closed: `SELECT 1 shutdown` is refused, as
+SQL Server (where the three verbs are reserved) reads it as two statements.
+Literals, comments, bracketed identifiers, variables and qualified names are
+stepped over, and the check runs on every dynamic payload (`EXEC('SHUTDOWN')`,
+`sp_executesql N'DBCC …'`).
+
 ### `USE <db>`, and what is deliberately not enforced next to it
 
 TDS pins nothing. The LOGIN7 database field sets the session's *initial* context,
