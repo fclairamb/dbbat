@@ -1863,20 +1863,53 @@ and the mid-stream limit check was skipped for the rest of the fetch. Now:
 - it **completes** the call when it also sits at or after where the row stream
   stopped, on a stream that stopped on the protocol's own boundary — no byte
   read as a row value can be part of it;
+- a packet in which no row stream is located proves nothing: a continuation
+  that starts inside a long value (a small SDU cuts a 4000-byte value, so the
+  packet opens on the value's bytes), a continuation whose columns are not
+  known (REF CURSOR and cursor-learning fetches), a QueryResult whose rows sit
+  behind a ROW_HEADER dbbat cannot read. Its end is at most held. The one
+  exception is a query that returned no row: a QueryResult whose describe
+  records parse and carry no ROW_HEADER for their column count, with the status
+  object behind the describe reporting zero rows fetched, completes there;
 - otherwise (a LOB or LONG fetch whose rows dbbat cannot walk, a row the
-  packet boundary cut) the end is **held** (`holdFetchEnd`): the statement
-  clock stops, the call stays pending and completes at the client's next
+  packet boundary cut, no row stream at all) the end is **held**
+  (`holdFetchEnd`): the call stays pending and completes at the client's next
   message with its duration measured to that packet, and any further upstream
   packet before then undoes the hold and re-arms the clock from the
   statement's start.
 
+While an end is held, the statement clock is **suspended, for ten minutes at
+most** (`maxFetchEndHold`, `heldClockStart`). Neither of the two simple choices
+is safe:
+
+- leaving the clock running would let the watchdog end every idle session
+  whose last fetch was held: a client, or a pool parking its connection, sends
+  nothing more once it has its rows, and only its next message completes the
+  call;
+- stopping it would let a forged held end hide a server stall indefinitely:
+  the response is still being produced, and the clock would only resume at its
+  next packet.
+
+So the watchdog cannot fire inside the hold, and once the hold has run out it
+fires exactly when counting from the statement's own start would. A forged end
+buys at most ten minutes of server work past the statement limit, once per
+statement (the next packet of the response re-arms the clock from the start,
+and the watchdog then ends the session). In exchange, a connection left idle
+for more than ten minutes right after a held fetch, on a grant with a
+statement limit, is ended by the watchdog as an overrun; the pool sees a dead
+connection on its next use. A client that sends anything — its next call, a
+ping, a cursor close — inside the ten minutes completes the call and is not
+affected.
+
 Measured on the corpus (`TestDumpReplay_EndOfFetchIsReadFromTheStatusObject`):
 every QueryResult and continuation packet the text search ended a call on
-still ends it at the same packet, 242 proven and 12 held. dbbat still reads
-each upstream TNS packet on its own and does not reassemble a response split
-across packets, so a packet that *starts* inside a row value remains readable
-as whatever its first byte says; that limitation is not specific to this
-check.
+still ends it at the same packet, 226 proven and 28 held, and every recording
+captures the same rows per call as before
+(`TestDumpReplay_EndOfFetchKeepsTheCapturedRows`). dbbat still reads each
+upstream TNS packet on its own and does not reassemble a response split across
+packets, so a packet that *starts* inside a row value remains readable as
+whatever its first byte says for row capture; for the end of fetch, such a
+packet only ever holds the call.
 
 #### Row data format
 
