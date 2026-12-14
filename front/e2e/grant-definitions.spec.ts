@@ -696,3 +696,68 @@ test.describe("Grant Definition routes", () => {
     await expect(page.getByText("Access Denied")).toBeVisible();
   });
 });
+
+test.describe("Grant Definition start-anchored approval patterns", () => {
+  // 2026-12-14 security scan M1: a pattern anchored with `^` only sees the
+  // first statement of a T-SQL batch, a PL/SQL block or a CTE. The form warns
+  // (never blocks), on a new definition, after "Test patterns", and on a saved
+  // definition as soon as its page opens.
+  test("an anchored pattern is warned about, saved, and flagged when reopened", async ({
+    authenticatedPage: page,
+  }) => {
+    await page.goto(DEFS_URL);
+    await page.waitForLoadState("networkidle");
+
+    const name = `E2E Anchored ${Date.now()}`;
+    const anchored = "(?i)^\\s*DELETE\\s+FROM";
+    const bounded = "(?i)\\bDELETE\\s+FROM\\b";
+
+    await openCreateDialog(page);
+    await fillDefinition(page, {
+      name,
+      description: "anchored approval pattern",
+      durationValue: "1",
+      durationUnitLabel: "Hours",
+      controls: [],
+    });
+
+    const patterns = page.getByTestId("grant-definition-approval-patterns");
+    const warnings = page.getByTestId("grant-definition-pattern-warnings");
+
+    await patterns.fill(bounded);
+    await expect(warnings).toHaveCount(0);
+
+    await patterns.fill(`${anchored}\n${bounded}`);
+    await expect(warnings).toBeVisible();
+    await expect(warnings.locator("li")).toHaveCount(1);
+    await expect(
+      page.getByTestId("grant-definition-pattern-warning-0")
+    ).toContainText(anchored);
+
+    // The API's own warning replaces the client-side one after a test run.
+    await page
+      .getByTestId("grant-definition-sample-queries")
+      .fill("SELECT 1; DELETE FROM users");
+    await page.getByTestId("grant-definition-test-patterns").click();
+    await expect(page.getByTestId("grant-definition-test-results")).toBeVisible();
+    await expect(warnings.locator("li")).toHaveCount(1);
+    await expect(
+      page.getByTestId("grant-definition-pattern-warning-0")
+    ).toContainText("only sees the first statement");
+    await expect(page.getByTestId("grant-definition-pattern-errors")).toHaveCount(
+      0
+    );
+
+    // A warning never blocks the save.
+    await submitDialog(page);
+
+    await openEditDialog(page, name);
+    await expect(warnings).toBeVisible();
+    await expect(
+      page.getByTestId("grant-definition-pattern-warning-0")
+    ).toContainText(anchored);
+
+    await patterns.fill(bounded);
+    await expect(warnings).toHaveCount(0);
+  });
+});

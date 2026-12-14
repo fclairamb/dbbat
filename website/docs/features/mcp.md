@@ -110,7 +110,7 @@ Put a pattern on the grant definition:
   "name": "agent-prod-read",
   "duration_seconds": 3600,
   "controls": ["block_ddl"],
-  "approval_patterns": ["(?i)^\\s*DELETE\\s+FROM", "(?i)^\\s*UPDATE"],
+  "approval_patterns": ["(?i)\\bDELETE\\s+FROM\\b", "(?i)\\bUPDATE\\b"],
   "approver_user_group_uids": ["…sre group uid…"]
 }
 ```
@@ -126,7 +126,7 @@ Now when the agent runs `DELETE FROM users`:
      "status": "approval_pending",
      "execution_id": "9f2c…",
      "query_uid": "0192…",
-     "approval_pattern": "(?i)^\\s*DELETE\\s+FROM",
+     "approval_pattern": "(?i)\\bDELETE\\s+FROM\\b",
      "message": "The statement is suspended awaiting human approval…"
    }
    ```

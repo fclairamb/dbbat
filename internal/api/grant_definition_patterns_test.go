@@ -154,8 +154,6 @@ func TestValidateGrantDefinitionPatterns(t *testing.T) {
 func TestValidatePatternsWarnsOnStartAnchoredPattern(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
-
 	router := gin.New()
 	router.POST("/api/v1/grant-definitions/validate-patterns", (&Server{}).handleValidateGrantDefinitionPatterns)
 

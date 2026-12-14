@@ -454,20 +454,45 @@ matching against a rewritten string would make patterns behave differently from
 what the UI displays. But it has one sharp edge:
 
 ```
-^DELETE          ← matches "DELETE FROM users", NOT "delete from users"
-(?i)^DELETE      ← matches both. Write this one.
+\bDELETE         ← matches "DELETE FROM users", NOT "delete from users"
+(?i)\bDELETE     ← matches both. Write this one.
 ```
 
 Prefix essentially every pattern with `(?i)`. The definition form's placeholder
 shows the same convention, and so does every example in this document:
 
 ```
-(?i)^\s*DELETE\s+FROM
-(?i)^\s*(GRANT|REVOKE)
+(?i)\bDELETE\s+FROM\b
+(?i)\b(GRANT|REVOKE)\b
 ```
 
 A pattern that misses is a hold that never happens — it fails *open* relative
 to your intent, so this is worth getting right.
+
+### Use word boundaries, not `^`
+
+**A pattern anchored with `^` only sees the first statement of the text.** The
+pattern runs over the whole message a client sends, and a message can carry
+more than one statement:
+
+```
+SELECT 1; DELETE FROM users                      ← PostgreSQL simple query
+SELECT 1 DELETE FROM users                       ← SQL Server batch (no separator needed)
+BEGIN DELETE FROM users; END;                    ← Oracle anonymous block
+WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d   ← PostgreSQL CTE
+```
+
+`(?i)^\s*DELETE\s+FROM` misses the last three. For PostgreSQL simple queries,
+dbbat also tests each statement on its own (it splits on every `;` outside
+literals, quoted identifiers, dollar quotes and comments), so the first one is
+held either way. The others cannot be split soundly, so only an unanchored
+pattern sees the `DELETE` inside them: write `(?i)\bDELETE\s+FROM\b`.
+
+Patterns are matched exactly as written; dbbat never rewrites a `^`. The
+validate-patterns endpoint and the definition form return a **warning** (never
+an error) for a pattern anchored with `^` or `\A`, and the form shows it on
+existing definitions too, so you know which to edit. `\b` also matches inside a
+literal (`SELECT 'delete from users'` is held), which fails closed.
 
 ```jsonc
 // POST /api/v1/grant-definitions
@@ -475,9 +500,9 @@ to your intent, so this is worth getting right.
   "name": "prod-oncall",
   "duration_seconds": 3600,
   "approval_patterns": [
-    "(?i)^\\s*DELETE\\s+FROM",
-    "(?i)^\\s*(GRANT|REVOKE)\\b",
-    "(?i)^\\s*ALTER\\s+TABLE"
+    "(?i)\\bDELETE\\s+FROM\\b",
+    "(?i)\\b(GRANT|REVOKE)\\b",
+    "(?i)\\bALTER\\s+TABLE\\b"
   ],
   "approver_user_group_uids": ["…sre group uid…"]
 }

@@ -16,6 +16,10 @@ import {
   type QueryValidationResult,
 } from "@/api";
 import { FormPage } from "@/components/shared/FormPage";
+import {
+  START_ANCHORED_WARNING,
+  isStartAnchoredPattern,
+} from "@/lib/approval-patterns";
 import { MultiSelect } from "@/components/shared/MultiSelect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -253,6 +257,20 @@ export function GrantDefinitionForm({
       return [];
     }
   };
+
+  // Start-anchored patterns, flagged as soon as the form opens (a saved
+  // definition is an immutable version: the operator must know to edit it)
+  // and as the operator types. Once "Test patterns" has run, the API's
+  // warnings are the source; until then the client-side mirror of the same
+  // check stands in.
+  const patternWarnings: { pattern: string; warning: string }[] =
+    patternResults !== null
+      ? patternResults
+          .filter((p) => p.warning)
+          .map((p) => ({ pattern: p.pattern, warning: p.warning ?? "" }))
+      : parsedPatterns()
+          .filter(isStartAnchoredPattern)
+          .map((pattern) => ({ pattern, warning: START_ANCHORED_WARNING }));
 
   const toggleControl = (v: string) =>
     setControls((prev) => {
@@ -605,7 +623,7 @@ export function GrantDefinitionForm({
               rows={3}
               spellCheck={false}
               className="font-mono text-xs"
-              placeholder={"(?i)^\\s*DELETE\\s+FROM\n(?i)^\\s*(GRANT|REVOKE)\\b"}
+              placeholder={"(?i)\\bDELETE\\s+FROM\\b\n(?i)\\b(GRANT|REVOKE)\\b"}
               value={approvalPatterns}
               onChange={(e) => {
                 setApprovalPatterns(e.target.value);
@@ -616,6 +634,18 @@ export function GrantDefinitionForm({
                 setQueryResults(null);
               }}
             />
+            {patternWarnings.length > 0 && (
+              <ul
+                data-testid="grant-definition-pattern-warnings"
+                className="space-y-1 text-xs text-amber-600 dark:text-amber-400"
+              >
+                {patternWarnings.map((w, i) => (
+                  <li key={i} data-testid={`grant-definition-pattern-warning-${i}`}>
+                    <code className="break-all">{w.pattern}</code>: {w.warning}
+                  </li>
+                ))}
+              </ul>
+            )}
             {patternResults?.some((p) => p.error) && (
               <ul
                 data-testid="grant-definition-pattern-errors"
