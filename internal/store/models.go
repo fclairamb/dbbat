@@ -22,6 +22,12 @@ const (
 	ControlReadOnly  = "read_only"
 	ControlBlockCopy = "block_copy"
 	ControlBlockDDL  = "block_ddl"
+	// ControlBlockOpaqueDynamicSQL refuses dynamic SQL built at run time
+	// (`EXEC(@v)`, `EXECUTE IMMEDIATE v`, `PREPARE s FROM @v`) whatever the other
+	// controls, so the always-blocked pattern lists cannot be bypassed by a
+	// statement dbbat cannot read. Opt-in: it breaks ordinary application code
+	// that builds SQL at run time.
+	ControlBlockOpaqueDynamicSQL = "block_opaque_dynamic_sql"
 )
 
 // ValidControls lists all valid control values
@@ -29,6 +35,7 @@ var ValidControls = []string{
 	ControlReadOnly,
 	ControlBlockCopy,
 	ControlBlockDDL,
+	ControlBlockOpaqueDynamicSQL,
 }
 
 // User represents a DBBat user
@@ -1082,6 +1089,12 @@ func (g *AccessGrant) ShouldBlockCopy() bool {
 // ShouldBlockDDL returns true if DDL commands should be blocked
 func (g *AccessGrant) ShouldBlockDDL() bool {
 	return g.HasControl(ControlBlockDDL)
+}
+
+// ShouldBlockOpaqueDynamicSQL returns true if dynamic SQL dbbat cannot read
+// must be refused regardless of read_only / block_ddl.
+func (g *AccessGrant) ShouldBlockOpaqueDynamicSQL() bool {
+	return g.HasControl(ControlBlockOpaqueDynamicSQL)
 }
 
 // Grant is an alias for backward compatibility

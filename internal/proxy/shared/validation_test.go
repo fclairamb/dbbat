@@ -1771,3 +1771,69 @@ func TestValidateMySQLQuery_ImportTable(t *testing.T) {
 	assert.True(t, IsWriteQuery(sql, SyntaxMySQL))
 	require.NoError(t, ValidateMySQLQuery("SELECT `import` FROM t", readOnly))
 }
+
+// block_opaque_dynamic_sql makes a full-write grant refuse dynamic SQL built at
+// run time, so the always-blocked lists cannot be reached through a statement
+// dbbat cannot read. Without it, full write still forwards those forms, and a
+// literal payload naming an always-blocked keyword is refused under every grant.
+func TestValidateDynamicSQL_BlockOpaqueDynamicSQLControl(t *testing.T) {
+	t.Parallel()
+
+	opaque := []struct {
+		name     string
+		sql      string
+		validate func(string, *store.Grant) error
+	}{
+		{"mssql EXEC(@v)", "DECLARE @v NVARCHAR(200) = N'x'; EXEC(@v)", validateMSSQLBatchDynamic},
+		{"mssql sp_executesql @v", "EXEC sp_executesql @v", validateMSSQLBatchDynamic},
+		{"oracle EXECUTE IMMEDIATE v", "BEGIN EXECUTE IMMEDIATE v_stmt; END;", ValidateOracleQuery},
+		{"mysql PREPARE FROM @v", "PREPARE s FROM @v", ValidateMySQLQuery},
+	}
+
+	blockOpaque := &store.Grant{Definition: &store.GrantDefinition{
+		Controls: []string{store.ControlBlockOpaqueDynamicSQL},
+	}}
+	full := &store.Grant{Definition: &store.GrantDefinition{Controls: []string{}}}
+
+	assert.True(t, RefusesOpaqueDynamicSQL(blockOpaque))
+	assert.False(t, RefusesOpaqueDynamicSQL(full))
+
+	for _, tc := range opaque {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, tc.validate(tc.sql, blockOpaque), ErrDynamicSQLOpaque)
+			require.NoError(t, tc.validate(tc.sql, full), "full write without the control forwards it")
+		})
+	}
+
+	// A literal payload is read, so the always-blocked list reaches it under
+	// every grant, the control or not.
+	for _, g := range []*store.Grant{full, blockOpaque} {
+		require.ErrorIs(t, validateMSSQLBatchDynamic("EXEC('BACKUP DATABASE x TO DISK = ''/tmp/x''')", g), ErrMSSQLPatternBlocked)
+		require.ErrorIs(t, validateMSSQLBatchDynamic("EXEC('SHUTDOWN')", g), ErrMSSQLPatternBlocked)
+		require.ErrorIs(t, ValidateMySQLQuery("PREPARE s FROM 'SHUTDOWN'", g), ErrMySQLPatternBlocked)
+		require.ErrorIs(t,
+			ValidateOracleQuery("BEGIN EXECUTE IMMEDIATE 'ALTER SYSTEM FLUSH SHARED_POOL'; END;", g),
+			ErrOraclePatternBlocked)
+	}
+
+	// The control does not turn a full-write grant into a restricted one.
+	require.NoError(t, validateMSSQLBatchDynamic("DELETE FROM t WHERE id = 1", blockOpaque))
+	require.NoError(t, ValidateMySQLQuery("CREATE TABLE t (id INT)", blockOpaque))
+	require.NoError(t, ValidateOracleQuery("BEGIN EXECUTE IMMEDIATE 'DELETE FROM t'; END;", blockOpaque))
+}
+
+// validateMSSQLBatchDynamic is the SQLBatch composition of the SQL Server proxy:
+// the batch scan, then the same scan over whatever the batch runs dynamically.
+func validateMSSQLBatchDynamic(sql string, grant *store.Grant) error {
+	if err := ValidateMSSQLBatch(sql, grant); err != nil {
+		return err
+	}
+
+	dyn, readable := MSSQLDynamicSQL(sql)
+
+	return ValidateDynamicSQL(dyn, readable, grant, func(text string) error {
+		return ValidateMSSQLBatch(text, grant)
+	})
+}

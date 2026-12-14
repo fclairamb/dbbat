@@ -613,3 +613,56 @@ func TestListGrantDefinitions_ScopedDatabaseUIDs(t *testing.T) {
 	require.True(t, ok)
 	require.ElementsMatch(t, []any{dbA.UID.String(), dbB.UID.String()}, getUIDs)
 }
+
+// TestGrantDefinition_BlockOpaqueDynamicSQLControl: the opt-in control
+// round-trips through create and update, and an edit that adds or removes it
+// versions the definition like any other control change.
+func TestGrantDefinition_BlockOpaqueDynamicSQLControl(t *testing.T) {
+	t.Parallel()
+
+	server, dataStore := setupTestServer(t)
+	suffix := "gdbod"
+
+	createTestUser(t, dataStore, "admin-"+suffix, "adminpass123", []string{store.RoleAdmin})
+	adminToken := loginUser(t, server, "admin-"+suffix, "adminpass123")
+
+	router := grantDefinitionsRouter(server)
+
+	body := validCreateDefinitionBody("Opaque "+suffix, "opaque-"+suffix)
+	body["controls"] = []string{store.ControlBlockOpaqueDynamicSQL}
+
+	w, created := doJSON(t, router, http.MethodPost, "/api/v1/grant-definitions", adminToken, body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.ElementsMatch(t, []string{store.ControlBlockOpaqueDynamicSQL}, created["controls"])
+
+	firstUID, ok := created["uid"].(string)
+	require.True(t, ok)
+
+	// Adding a control to it is an edit like any other: a new version.
+	w, updated := doJSON(t, router, http.MethodPatch, "/api/v1/grant-definitions/"+firstUID, adminToken,
+		map[string]any{"controls": []string{store.ControlBlockCopy, store.ControlBlockOpaqueDynamicSQL}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.ElementsMatch(t,
+		[]string{store.ControlBlockCopy, store.ControlBlockOpaqueDynamicSQL}, updated["controls"])
+	require.NotEqual(t, firstUID, updated["uid"], "a control change versions the definition")
+	require.Equal(t, created["lineage_uid"], updated["lineage_uid"])
+
+	// The persisted live version carries it.
+	w, got := doJSON(t, router, http.MethodGet, "/api/v1/grant-definitions/opaque-"+suffix, adminToken, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.ElementsMatch(t,
+		[]string{store.ControlBlockCopy, store.ControlBlockOpaqueDynamicSQL}, got["controls"])
+
+	// The archived version keeps the shape it had.
+	prev, err := dataStore.GetGrantDefinition(context.Background(), uuid.MustParse(firstUID))
+	require.NoError(t, err)
+	require.NotNil(t, prev.ArchivedAt)
+	require.Equal(t, []string{store.ControlBlockOpaqueDynamicSQL}, []string(prev.Controls))
+
+	// An unknown spelling is still rejected.
+	bad := validCreateDefinitionBody("Bad control "+suffix, "bad-control-"+suffix)
+	bad["controls"] = []string{"block_opaque_dynamic"}
+	w, resp := doJSON(t, router, http.MethodPost, "/api/v1/grant-definitions", adminToken, bad)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Equal(t, "VALIDATION_ERROR", resp["code"])
+}

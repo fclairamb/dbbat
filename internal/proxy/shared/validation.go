@@ -81,8 +81,9 @@ var (
 	// grant, and a grant with no controls at all, are unaffected).
 	ErrDynamicSQLOpaque = errors.New(
 		"dbbat: this statement builds its SQL at run time, so dbbat cannot tell what it " +
-			"would run; your access grant is read-only or blocks DDL, which is exactly what " +
-			"that defeats — send the statement literally, or use a grant without those controls")
+			"would run; your access grant is read-only, blocks DDL or blocks opaque dynamic SQL, " +
+			"which is exactly what that defeats — send the statement literally, or use a grant " +
+			"without those controls")
 )
 
 // ErrStatementNotFullyRead — dbbat holds only part of the statement: the text
@@ -749,15 +750,19 @@ func validateQuery(sql string, syntax SQLSyntax, grant *store.Grant) error {
 // a run-time-built statement defeats, and which therefore refuses one dbbat
 // cannot read.
 //
-// `read_only` and `block_ddl` only. A `block_copy`-only grant and a grant with no
-// controls at all are deliberately unaffected: dynamic SQL defeats neither, so
+// `read_only` and `block_ddl`, plus the opt-in `block_opaque_dynamic_sql`, which
+// a deployment turns on to make the always-blocked pattern lists
+// (mssqlBlockedPatterns, oracleBlockedPatterns, mysqlBlockedPatterns) reach
+// statements built at run time under a full-write grant: those lists only see
+// text dbbat can read. A `block_copy`-only grant and a grant with no
+// controls at all are otherwise unaffected: dynamic SQL defeats neither, so
 // refusing there would be blast radius bought for nothing — ORMs and migration
 // tools build SQL at run time constantly, and the traffic that breaks is
 // well-behaved traffic. A grant with no definition attached reports every
 // control (store.AccessGrant.Controls) and so refuses, which is the same
 // fail-closed backstop every other control has.
 func RefusesOpaqueDynamicSQL(grant *store.Grant) bool {
-	return grant.IsReadOnly() || grant.ShouldBlockDDL()
+	return grant.IsReadOnly() || grant.ShouldBlockDDL() || grant.ShouldBlockOpaqueDynamicSQL()
 }
 
 // ValidateDynamicSQL applies a grant to the dynamic SQL a statement carries, and

@@ -384,7 +384,9 @@ The same auth + grant + query-logging pipeline runs across all five protocols (`
   definition and is read through accessors on `store.AccessGrant`.
 - Time-windowed grants (`starts_at`, `expires_at`; the length is the
   definition's `duration_seconds`)
-- Controls: `read_only`, `block_copy`, `block_ddl` (combinable; empty = full write)
+- Controls: `read_only`, `block_copy`, `block_ddl`, `block_opaque_dynamic_sql` (combinable; empty = full write).
+  `block_opaque_dynamic_sql` makes `shared.RefusesOpaqueDynamicSQL` true on its own, so the
+  always-blocked lists also cover SQL built at run time (`EXEC(@v)`); opt-in
 - Optional quotas: `max_query_counts`, `max_bytes_transferred`. One budget per
   grant across all its live sessions: `cache.UsageRegistry` (via
   `shared.RegisterGrantUsage`, `shared.QuotaUsage`, `LimitGuard.WithUsage`)

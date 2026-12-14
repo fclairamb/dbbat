@@ -76,6 +76,17 @@ func TestDynamicSQLIsEnforcedOnAStatementPath(t *testing.T) {
 			sql:      "BEGIN EXECUTE IMMEDIATE v_stmt; END;",
 			wantErr:  shared.ErrDynamicSQLOpaque,
 		},
+		{
+			name:     "and under block_opaque_dynamic_sql on an otherwise full-write grant",
+			controls: []string{store.ControlBlockOpaqueDynamicSQL},
+			sql:      "BEGIN EXECUTE IMMEDIATE v_stmt; END;",
+			wantErr:  shared.ErrDynamicSQLOpaque,
+		},
+		{
+			name:     "block_opaque_dynamic_sql leaves a readable write alone",
+			controls: []string{store.ControlBlockOpaqueDynamicSQL},
+			sql:      "BEGIN EXECUTE IMMEDIATE 'DELETE FROM emp'; END;",
+		},
 
 		// The boundary. None of these may be refused: this must not become a
 		// blanket refusal of PL/SQL that builds SQL at run time.
