@@ -639,29 +639,6 @@ func (h *handler) recordQueryWithUID(
 	}
 }
 
-// stringifyArgs converts MySQL prepared-statement args into store.QueryParameters.
-// For Phase 2 we serialize each value as its Go %v repr; binary values that
-// don't render meaningfully will look like "[]byte{...}". A future spec may
-// switch to type-aware decoding alongside binary-protocol row capture.
-func stringifyArgs(args []any) *store.QueryParameters {
-	if len(args) == 0 {
-		return nil
-	}
-
-	values := make([]string, len(args))
-	for i, a := range args {
-		if a == nil {
-			values[i] = "NULL"
-
-			continue
-		}
-
-		values[i] = fmt.Sprintf("%v", a)
-	}
-
-	return &store.QueryParameters{Values: values}
-}
-
 // ptrErrString returns a *string pointing to err.Error(). Convenience for
 // inline pointer-to-error-string in record calls.
 func ptrErrString(err error) *string {
