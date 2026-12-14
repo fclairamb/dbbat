@@ -820,10 +820,15 @@ const (
 //
 // It is proven when, on top of that, it starts at or after where the row stream
 // stopped (rows.offset) and the stream stopped on the protocol's own boundary
-// (rows.clean): no byte read as a row value can then be part of it. Otherwise —
-// a row the walk could not follow, a LOB or LONG fetch whose framing is not
-// read, a stream cut by the packet boundary — it is only unproven, and the caller
-// holds the call rather than completing it.
+// (rows.clean): no byte read as a row value can then be part of it. A payload in
+// which no row stream was located proves nothing (noRowStream is never clean):
+// a continuation that starts inside a long value, or whose columns are not
+// known, is user bytes from its first byte on. The one exception is the
+// immediate end of a query with no rows (rows.empty, see noRowsBehindDescribe):
+// there the object must also report that no row was fetched. Otherwise — a row
+// the walk could not follow, a LOB or LONG fetch whose framing is not read, a
+// stream cut by the packet boundary, no stream at all — it is only unproven, and
+// the caller holds the call rather than completing it.
 //
 // Measured on the corpus: every func 0x10 / 0x06 packet whose text used to
 // match carries exactly one such object, and each of them is read as an end of
@@ -837,23 +842,25 @@ func readFetchEnd(shape oerShape, payload []byte, rows rowStreamEnd) fetchEnd {
 			continue
 		}
 
-		closes := false
+		var info *oerInfo
 
 		if tryCompressed {
-			info, rest := decodeOERFieldsAt(payload, i)
-			closes = noDataStatusClosesPayload(payload, info, rest)
+			if cand, rest := decodeOERFieldsAt(payload, i); noDataStatusClosesPayload(payload, cand, rest) {
+				info = cand
+			}
 		}
 
-		if !closes {
-			info, rest := decodeOERFixedFieldsAt(shape, payload, i)
-			closes = noDataStatusClosesPayload(payload, info, rest)
+		if info == nil {
+			if cand, rest := decodeOERFixedFieldsAt(shape, payload, i); noDataStatusClosesPayload(payload, cand, rest) {
+				info = cand
+			}
 		}
 
-		if !closes {
+		if info == nil {
 			continue
 		}
 
-		if rows.clean && i >= rows.offset {
+		if rows.clean && i >= rows.offset && (!rows.empty || info.CurRowNumber == 0) {
 			return fetchEndProven
 		}
 

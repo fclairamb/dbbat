@@ -233,7 +233,8 @@ type pendingOracleQuery struct {
 	lobShape lobRowShape
 
 	// heldEnd is when the fetch's end was read but not proven (holdFetchEnd);
-	// zero otherwise. While set, the statement clock is stopped.
+	// zero otherwise. While set, the statement clock is suspended, for at most
+	// maxFetchEndHold (heldClockStart).
 	heldEnd time.Time
 }
 
@@ -1163,12 +1164,14 @@ func (s *session) endFetch(end fetchEnd) {
 //
 // The call stays pending, so row capture and the mid-stream limit checks still
 // see whatever follows, and it completes at the client's next message
-// (completeHeldFetch), its duration measured to this packet. Only the
-// statement clock stops: completing nothing while leaving the clock running
-// would let the watchdog end an idle session after every such fetch. Any later
-// upstream packet before the client's next call means the response had not
-// ended, and resumeHeldFetch re-arms the clock from the statement's own start,
-// so a forged end only pauses the clock between two packets of one response.
+// (completeHeldFetch), its duration measured to this packet. The statement
+// clock is suspended, for at most maxFetchEndHold (heldClockStart): leaving it
+// running would let the watchdog end an idle session after every such fetch,
+// stopping it would let a forged end hide a server stall indefinitely. Any
+// later upstream packet before the client's next call means the response had
+// not ended, and resumeHeldFetch re-arms the clock from the statement's own
+// start, so a forged end only suspends the clock between two packets of one
+// response, and never for longer than maxFetchEndHold.
 //
 // Callers hold trackerMu (see interceptUpstreamMessage).
 func (s *session) holdFetchEnd() {
@@ -1760,8 +1763,9 @@ func (s *session) heldQuery() uuid.UUID {
 }
 
 // refreshStatementClock points the session's statement clock at the call
-// currently executing upstream, or clears it when none is — or when the one
-// pending has a held end of fetch (holdFetchEnd).
+// currently executing upstream, or clears it when none is. A call whose end of
+// fetch is held (holdFetchEnd) is timed with the hold taken out, for at most
+// maxFetchEndHold (heldClockStart).
 //
 // Recomputed from the tracker rather than incremented and decremented: TTC is
 // request/response on one connection, so there is exactly one pending call at a
@@ -1770,11 +1774,49 @@ func (s *session) heldQuery() uuid.UUID {
 //
 // Callers hold trackerMu (every caller is inside a book()).
 func (s *session) refreshStatementClock() {
-	if s.tracker == nil || s.tracker.pendingQuery == nil || !s.tracker.pendingQuery.heldEnd.IsZero() {
+	if s.tracker == nil || s.tracker.pendingQuery == nil {
 		s.statementClock.Stop()
 
 		return
 	}
 
-	s.statementClock.Rearm(s.tracker.pendingQuery.startTime)
+	pending := s.tracker.pendingQuery
+	s.statementClock.Rearm(heldClockStart(pending.startTime, pending.heldEnd, s.statementLimit))
+}
+
+// maxFetchEndHold bounds how long a held end of fetch (holdFetchEnd) suspends
+// the statement clock. Past it, the clock counts from the statement's own start
+// again, as if the hold had never been.
+//
+// It is the trade-off between the two readings of a held end. A genuine one
+// leaves the server idle and the client free to sit on its connection: a pool
+// that parks it after a LOB, LONG or REF CURSOR fetch sends nothing until it
+// reuses it, and that next message is what completes the call. A forged one
+// leaves the server streaming, and the clock must catch a stall there. Ten
+// minutes covers a pool's reuse of a connection in practice, and bounds what a
+// forged end buys: the server's work past the limit is at most this, once per
+// statement, since the next packet of the response re-arms the clock from the
+// statement's start (resumeHeldFetch). See docs/oracle.md.
+const maxFetchEndHold = 10 * time.Minute
+
+// heldClockStart is the instant the statement clock counts from for a call
+// started at start whose end of fetch was held at heldEnd (zero when none is),
+// under a statement limit of limit.
+//
+// The watchdog fires once now - since exceeds limit (plus its grace). Counting
+// from max(start, heldEnd + maxFetchEndHold - limit) makes it fire at
+// max(start + limit, heldEnd + maxFetchEndHold): never inside the hold, and,
+// once the hold has run out, exactly when counting from the statement's own
+// start would. With no limit there is nothing to enforce, and the clock simply
+// counts from the start.
+func heldClockStart(start, heldEnd time.Time, limit time.Duration) time.Time {
+	if heldEnd.IsZero() || limit <= 0 {
+		return start
+	}
+
+	if resumed := heldEnd.Add(maxFetchEndHold - limit); resumed.After(start) {
+		return resumed
+	}
+
+	return start
 }

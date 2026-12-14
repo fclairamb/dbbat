@@ -1863,7 +1863,10 @@ func decodeQueryResultV2(ttcPayload []byte, shape oerShape, lob lobRowShape) *Qu
 	// travel inside the stream.
 	var rowTypes []int
 
-	if descs := parseColumnDescribes(ttcPayload, shape); descs != nil {
+	describeEnd := 0
+
+	if descs, end := parseColumnDescribesTo(ttcPayload, shape); descs != nil {
+		describeEnd = end
 		result.Columns = describeColumnNames(descs)
 		result.ColumnTypes = describeColumnTypes(descs)
 		for i, d := range descs {
@@ -1888,6 +1891,10 @@ func decodeQueryResultV2(ttcPayload []byte, shape oerShape, lob lobRowShape) *Qu
 		// pattern that separates column defs from row data.
 		// The row data area starts roughly after the column definitions.
 		result.Rows, rowsEnd = scanRowValuesTo(ttcPayload, len(result.Columns), rowTypes, shape, lob)
+
+		if describeEnd > 0 && rowDataStart(ttcPayload, len(result.Columns), shape) < 0 {
+			rowsEnd = noRowsBehindDescribe(describeEnd)
+		}
 	}
 
 	// Phase 3: end of data, read off the status object behind the rows — never
@@ -3923,11 +3930,34 @@ func parseRowStream(
 type rowStreamEnd struct {
 	offset int
 	clean  bool
+
+	// empty is set by noRowsBehindDescribe only: the payload is a describe
+	// that carries no row at all, so the end-of-fetch status object behind it
+	// must also report that no row was fetched.
+	empty bool
 }
 
 // noRowStream is the rowStreamEnd of a payload in which no row stream was
-// located: nothing was read as rows, so nothing is excluded either.
-var noRowStream = rowStreamEnd{offset: 0, clean: true}
+// located. It is never clean: nothing says where row values stop — a
+// continuation that starts inside a long value is row bytes from its first
+// byte — so a status object found there can at most be held (readFetchEnd).
+var noRowStream = rowStreamEnd{offset: 0, clean: false}
+
+// noRowsBehindDescribe is the rowStreamEnd of a QueryResult whose describe
+// records parsed, ending at describeEnd, and in which no ROW_HEADER for its
+// column count was found: a query that returned no row, whose ORA-01403 follows
+// the describe straight away.
+//
+// It can be clean where noRowStream is not because the packet opens a response
+// (its first byte is the QueryResult code, not a row value's) and every byte up
+// to describeEnd was walked as describe records, so nothing a grant holder
+// selected sits before describeEnd. A server sending rows puts its ROW_HEADER
+// behind the describe, which rowDataStart reads in the session's encoding;
+// should one be missed all the same, the status object must still report zero
+// rows fetched (empty), as the server's own immediate end does.
+func noRowsBehindDescribe(describeEnd int) rowStreamEnd {
+	return rowStreamEnd{offset: describeEnd, clean: true, empty: true}
+}
 
 // parseRowStreamTo is parseRowStream reporting where the stream stopped.
 func parseRowStreamTo(

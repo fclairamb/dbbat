@@ -2,14 +2,18 @@ package oracle
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/fclairamb/dbbat/internal/dump"
+	"github.com/fclairamb/dbbat/internal/proxy/shared"
 	"github.com/fclairamb/dbbat/internal/store"
 )
 
@@ -20,6 +24,10 @@ import (
 // row carrying it — completed their own call while the server was still
 // streaming: the statement clock stopped, row capture stopped with
 // results_truncated unset, and the mid-stream limit check was skipped.
+
+// replayStatementLimit is the statement limit the corpus replays run under, so
+// that a held end shows its bounded suspension of the clock (heldClockStart).
+const replayStatementLimit = 30 * time.Second
 
 // noDataText is what the server's end-of-fetch status object closes on.
 const noDataText = "ORA-01403: no data found\n"
@@ -42,6 +50,7 @@ func replayFetchEnds(t *testing.T, name string, got *fetchEndVerdicts) {
 
 	s := newTestSession(&store.Grant{Definition: &store.GrantDefinition{}})
 	s.clientConn = drainedPipe(t)
+	s.statementLimit = replayStatementLimit
 
 	var held *pendingOracleQuery
 
@@ -82,7 +91,8 @@ func replayFetchEnds(t *testing.T, name string, got *fetchEndVerdicts) {
 		s.trackerMu.Lock()
 		completed := s.tracker.pendingQuery != before
 		isHeld := !completed && !before.heldEnd.IsZero()
-		clockRunning := s.statementClock.Running()
+		clockSince := s.statementClock.Since()
+		wantSince := heldClockStart(before.startTime, before.heldEnd, replayStatementLimit)
 		s.trackerMu.Unlock()
 
 		carriesText := bytes.Contains(ttc, noDataDiagnostic)
@@ -93,7 +103,8 @@ func replayFetchEnds(t *testing.T, name string, got *fetchEndVerdicts) {
 		case isHeld && carriesText:
 			got.held++
 
-			assert.Falsef(t, clockRunning, "%s #%d: a held end of fetch stops the statement clock", name, i)
+			assert.Truef(t, clockSince.Equal(wantSince),
+				"%s #%d: a held end of fetch suspends the statement clock, for maxFetchEndHold at most", name, i)
 
 			held = before
 		case carriesText:
@@ -109,8 +120,10 @@ func replayFetchEnds(t *testing.T, name string, got *fetchEndVerdicts) {
 // ended a call on still ends it, at the same packet. Most are proven there and
 // complete; the rest are the fetches whose rows dbbat cannot walk to the status
 // object (LOB and LONG columns on the thin clients, a DBeaver dictionary query
-// whose LONG column misreads) and are held — the clock stops at that packet and
-// the row completes at the client's next message, measured to the packet.
+// whose LONG column misreads) or whose columns are not known at all (REF CURSOR
+// and cursor-learning fetches: no row stream is located, so nothing proves where
+// the row values stop) and are held — the clock is suspended at that packet and
+// the call completes at the client's next message, measured to the packet.
 func TestDumpReplay_EndOfFetchIsReadFromTheStatusObject(t *testing.T) {
 	t.Parallel()
 
@@ -125,29 +138,32 @@ func TestDumpReplay_EndOfFetchIsReadFromTheStatusObject(t *testing.T) {
 	}
 
 	assert.Empty(t, got.missed, "every end of fetch the text search found must still end its call")
-	assert.Equal(t, 12, got.held, "fetches whose rows cannot be walked to the status object are held")
-	assert.Positive(t, got.proven)
+	assert.Equal(t, 28, got.held, "fetches whose rows cannot be walked to the status object are held")
+	assert.Equal(t, 226, got.proven, "fetches whose status object sits behind the rows are completed")
 	t.Logf("end of fetch: %d proven, %d held", got.proven, got.held)
 }
 
 // TestOCIFixtures_EndOfFetchIsReadFromTheStatusObject is the same control on the
 // OCI hex recordings, both fixed-width dialects: every frame carrying the text
-// ends the call it belongs to.
+// ends the call it belongs to, and each call captures the rows it captured when
+// the text search ended it (measured on the code before the fix). A held call is
+// completed after its frame, as the client's next message would.
 func TestOCIFixtures_EndOfFetchIsReadFromTheStatusObject(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		fixture string
 		shape   oerShape
+		rows    []int
 	}{
-		{ociLOBFrames, ociOERShape()},
-		{ociLongFrames, ociOERShape()},
-		{oci64LOBFrames, oci64OERShape()},
-		{oci64LongFrames, oci64OERShape()},
-		{"testdata/oci64_18c_describe.hex", oci64_18cOERShape()},
-		{"testdata/oci64_18c_lob.hex", oci64_18cOERShape()},
-		{"testdata/oci64_18c_long.hex", oci64_18cOERShape()},
-		{"testdata/oci64_18c_sevencols.hex", oci64_18cOERShape()},
+		{ociLOBFrames, ociOERShape(), []int{2}},
+		{ociLongFrames, ociOERShape(), []int{5}},
+		{oci64LOBFrames, oci64OERShape(), []int{2}},
+		{oci64LongFrames, oci64OERShape(), []int{5}},
+		{"testdata/oci64_18c_describe.hex", oci64_18cOERShape(), []int{2}},
+		{"testdata/oci64_18c_lob.hex", oci64_18cOERShape(), []int{2}},
+		{"testdata/oci64_18c_long.hex", oci64_18cOERShape(), []int{2, 4}},
+		{"testdata/oci64_18c_sevencols.hex", oci64_18cOERShape(), []int{2}},
 	} {
 		t.Run(filepath.Base(tc.fixture), func(t *testing.T) {
 			t.Parallel()
@@ -155,7 +171,7 @@ func TestOCIFixtures_EndOfFetchIsReadFromTheStatusObject(t *testing.T) {
 			s, _, _ := newCapturingSession(t, 10000)
 			s.oer = tc.shape
 
-			ended := 0
+			var rows []int
 
 			for i, frame := range recordedFrames(t, tc.fixture) {
 				ttc := extractTTCPayload(frame)
@@ -169,6 +185,10 @@ func TestOCIFixtures_EndOfFetchIsReadFromTheStatusObject(t *testing.T) {
 					s.trackerMu.Unlock()
 					_ = s.handleOALL8(buildOALL8("SELECT 1 FROM dual", nil, 1))
 					s.trackerMu.Lock()
+
+					fresh := s.tracker.pendingQuery
+					fresh.queryPersisted = true
+					fresh.rowSink = s.rowWriter.NewSinkFor(fresh.queryUID)
 				}
 
 				before := s.tracker.pendingQuery
@@ -184,18 +204,23 @@ func TestOCIFixtures_EndOfFetchIsReadFromTheStatusObject(t *testing.T) {
 					continue
 				}
 
-				endedHere := s.tracker.pendingQuery != before || !before.heldEnd.IsZero()
+				held := s.tracker.pendingQuery == before && !before.heldEnd.IsZero()
+				endedHere := s.tracker.pendingQuery != before || held
 				s.trackerMu.Unlock()
 
 				assert.Equalf(t, bytes.Contains(ttc, noDataDiagnostic), endedHere,
 					"frame %d: the call ends exactly on the frame carrying the status object", i)
 
 				if endedHere {
-					ended++
+					rows = append(rows, before.rowNumber)
+				}
+
+				if held {
+					s.completeHeldFetch()
 				}
 			}
 
-			assert.Positive(t, ended)
+			assert.Equal(t, tc.rows, rows, "rows captured per call, as before the fix")
 		})
 	}
 }
@@ -295,14 +320,15 @@ func TestHandleContinuation_RowsCarryingTheNoDataTextDoNotEndTheCall(t *testing.
 }
 
 // A value cut by the packet boundary can close a payload with a forged status
-// object. That end is only held: the clock stops, the call stays pending, and
-// the next packet of the same response re-arms the clock from the statement's
-// own start and keeps capturing its rows.
+// object. That end is only held: the clock is suspended (for maxFetchEndHold at
+// most), the call stays pending, and the next packet of the same response
+// re-arms the clock from the statement's own start and keeps capturing its rows.
 func TestHandleContinuation_AnEndInsideACutRowIsOnlyHeld(t *testing.T) {
 	t.Parallel()
 
 	s, rowStore := newOneColumnFetch(t)
 	pending := s.tracker.pendingQuery
+	s.statementLimit = replayStatementLimit
 	sink := pending.rowSink
 
 	// The row declares more bytes than the packet carries: its tail is the
@@ -317,7 +343,8 @@ func TestHandleContinuation_AnEndInsideACutRowIsOnlyHeld(t *testing.T) {
 	s.handleContinuation(payload)
 	assert.Same(t, pending, s.tracker.pendingQuery, "an unproven end does not complete the call")
 	assert.False(t, pending.heldEnd.IsZero(), "it is held")
-	assert.False(t, s.statementClock.Running(), "with the statement clock stopped")
+	assert.True(t, s.statementClock.Since().After(pending.startTime),
+		"with the statement clock suspended for the hold")
 	s.trackerMu.Unlock()
 
 	// The response goes on: the hold is undone before the packet is read.
@@ -450,30 +477,43 @@ func TestReadFetchEnd_Bounds(t *testing.T) {
 	end := forgedEndOfFetch()
 	tail := len(end)
 
-	assert.Equal(t, fetchEndProven, readFetchEnd(shape, end, noRowStream))
+	behind := rowStreamEnd{offset: 0, clean: true}
+
+	assert.Equal(t, fetchEndProven, readFetchEnd(shape, end, behind))
+	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, end, noRowStream),
+		"no row stream located: nothing says where the row values stop")
 	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, end, rowStreamEnd{offset: 1, clean: true}),
 		"inside the rows")
 	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, end, rowStreamEnd{offset: 0, clean: false}),
 		"behind a row that did not decode")
 
-	assert.Equal(t, fetchEndNone, readFetchEnd(shape, append(append([]byte{}, end...), "trailing"...), noRowStream),
+	assert.Equal(t, fetchEndNone, readFetchEnd(shape, append(append([]byte{}, end...), "trailing"...), behind),
 		"the diagnostic must close the payload")
-	assert.Equal(t, fetchEndNone, readFetchEnd(shape, end[:tail-len(noDataText)], noRowStream),
+	assert.Equal(t, fetchEndNone, readFetchEnd(shape, end[:tail-len(noDataText)], behind),
 		"the status object without its diagnostic")
 	assert.Equal(t, fetchEndNone,
-		readFetchEnd(shape, append(compressedSummaryObject(1, 40, 3, 942, 3), []byte(noDataText)...), noRowStream),
+		readFetchEnd(shape, append(compressedSummaryObject(1, 40, 3, 942, 3), []byte(noDataText)...), behind),
 		"a status object reporting another code")
 	assert.Equal(t, fetchEndNone,
 		readFetchEnd(shape, append(compressedSummaryObject(0, 40, 3, oraNoDataFound, 3), []byte(noDataText)...),
-			noRowStream),
+			behind),
 		"a status object out of plausibleStatusOER's bounds")
-	assert.Equal(t, fetchEndNone, readFetchEnd(shape, []byte(noDataText), noRowStream), "the text alone")
+	assert.Equal(t, fetchEndNone, readFetchEnd(shape, []byte(noDataText), behind), "the text alone")
 
 	// A session that speaks the fixed-width encoding is not offered the
 	// compressed reading.
-	assert.Equal(t, fetchEndNone, readFetchEnd(ociOERShape(), end, noRowStream))
+	assert.Equal(t, fetchEndNone, readFetchEnd(ociOERShape(), end, behind))
 	fixed := append(fixedSummaryObject(ociOERShape(), oraNoDataFound, 2), []byte(noDataText)...)
-	assert.Equal(t, fetchEndProven, readFetchEnd(ociOERShape(), fixed, noRowStream))
+	assert.Equal(t, fetchEndProven, readFetchEnd(ociOERShape(), fixed, behind))
+
+	// Behind a describe with no row stream, the object must also report that
+	// no row was fetched.
+	noRows := append(compressedSummaryObject(1, 40, 0, oraNoDataFound, 3), []byte(noDataText)...)
+	assert.Equal(t, fetchEndProven, readFetchEnd(shape, noRows, noRowsBehindDescribe(0)))
+	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, end, noRowsBehindDescribe(0)),
+		"a status object counting fetched rows behind a describe that carried none")
+	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, noRows, noRowsBehindDescribe(1)),
+		"inside the describe")
 }
 
 // The row stream says where it stopped and how.
@@ -525,4 +565,217 @@ func TestParseRowStreamTo_ReportsWhereAndHowItStopped(t *testing.T) {
 	rows, end = parseRowStreamTo(long, 0, 1, []int{0}, nil, types, shape, 0)
 	assert.Len(t, rows, 1)
 	assert.Equal(t, rowStreamEnd{offset: len(long), clean: true}, end)
+}
+
+// A continuation that starts inside a long row value — a small SDU cut a
+// 4000-byte value, so the packet opens on the value's bytes rather than a
+// ROW_HEADER — has no row stream to walk. A grant holder chooses those bytes,
+// so a status object forged at their end proves nothing: the call is held, not
+// completed. The same goes for a continuation whose columns are not known, and
+// for a QueryResult whose rows sit behind a ROW_HEADER dbbat cannot read.
+func TestHandleContinuation_AForgedEndInAnUnparseableContinuationIsOnlyHeld(t *testing.T) {
+	t.Parallel()
+
+	// The tail of a long value, then a forged end, closing the packet.
+	payload := append([]byte{byte(TTCFuncContinuation)}, bytes.Repeat([]byte{'x'}, 200)...)
+	payload = append(payload, forgedEndOfFetch()...)
+
+	require.Equal(t, fetchEndUnproven, readFetchEnd(thinOERShape(), payload, noRowStream))
+
+	s, _ := newOneColumnFetch(t)
+	pending := s.tracker.pendingQuery
+
+	s.trackerMu.Lock()
+	s.handleContinuation(payload)
+	assert.Same(t, pending, s.tracker.pendingQuery, "the forged end does not complete the call")
+	assert.False(t, pending.heldEnd.IsZero(), "it is only held")
+	assert.True(t, s.statementClock.Running(), "and the clock is not stopped")
+	s.trackerMu.Unlock()
+
+	// No columns known: nothing is read as rows, nothing is proven either.
+	s2, _ := newOneColumnFetch(t)
+	s2.tracker.pendingQuery.cursor.columns = nil
+	pending2 := s2.tracker.pendingQuery
+
+	s2.trackerMu.Lock()
+	s2.handleContinuation(payload)
+	assert.Same(t, pending2, s2.tracker.pendingQuery)
+	assert.False(t, pending2.heldEnd.IsZero())
+	s2.trackerMu.Unlock()
+
+	// A QueryResult whose columns are known but whose rows cannot be located.
+	qr := append([]byte{byte(TTCFuncQueryResult)}, bytes.Repeat([]byte{'x'}, 40)...)
+	qr = append(qr, forgedEndOfFetch()...)
+
+	result := decodeQueryResultV2(qr, thinOERShape(), 0)
+	require.NotNil(t, result)
+	require.NotEmpty(t, result.Columns, "the scanner pads a column list")
+	assert.Equal(t, fetchEndUnproven, result.End)
+	assert.False(t, result.NoData)
+}
+
+// A held end suspends the statement clock for maxFetchEndHold at most: the
+// watchdog, which fires once now - Since() exceeds the limit, cannot fire inside
+// the hold, and fires once it has run out exactly when counting from the
+// statement's own start would. So a forged held end followed by a server stall
+// is caught at heldEnd + maxFetchEndHold rather than never.
+func TestHeldClockStart_BoundsTheHold(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	limit := 30 * time.Second
+	heldEnd := start.Add(2 * time.Second)
+
+	assert.Equal(t, start, heldClockStart(start, time.Time{}, limit), "no hold: the statement's start")
+	assert.Equal(t, start, heldClockStart(start, heldEnd, 0), "no limit: nothing to suspend")
+
+	since := heldClockStart(start, heldEnd, limit)
+	fires := since.Add(limit)
+
+	assert.Equal(t, heldEnd.Add(maxFetchEndHold), fires, "the watchdog fires once the hold has run out")
+	assert.Greater(t, fires.Sub(start), limit, "and not inside the hold")
+
+	// A limit longer than the hold: the statement's own start rules.
+	long := 2 * maxFetchEndHold
+	assert.Equal(t, start, heldClockStart(start, heldEnd, long))
+
+	// Through the session: a held fetch keeps a running clock, bounded.
+	s, _ := newOneColumnFetch(t)
+	s.statementLimit = limit
+
+	s.trackerMu.Lock()
+	s.holdFetchEnd()
+	pending := s.tracker.pendingQuery
+	require.False(t, pending.heldEnd.IsZero())
+	assert.True(t, s.statementClock.Running(), "a held end never stops the clock")
+	assert.Equal(t, pending.heldEnd.Add(maxFetchEndHold-limit).UnixNano(), s.statementClock.Since().UnixNano())
+
+	// More of the response: back to the statement's own start.
+	s.resumeHeldFetch()
+	assert.Equal(t, pending.startTime.UnixNano(), s.statementClock.Since().UnixNano())
+	s.trackerMu.Unlock()
+}
+
+// The positive control on captured rows: replayed through a session that stores
+// results, every recording captures, call by call, the rows it captured when
+// the text search ended its fetches (measured on the code before the fix: the
+// per-call counts were identical). A held call completes at the client's next
+// message, so its rows are counted there.
+func TestDumpReplay_EndOfFetchKeepsTheCapturedRows(t *testing.T) {
+	t.Parallel()
+
+	type tally struct{ calls, rows int }
+
+	want := map[string]tally{
+		"dbeaver.pcapng":                    {calls: 49, rows: 1508},
+		"dbeaver_init.pcapng":               {calls: 5, rows: 271},
+		"go_ora.pcapng":                     {calls: 4, rows: 8},
+		"go_ora_binds.pcapng":               {calls: 2, rows: 2},
+		"go_ora_binfloat.pcapng":            {calls: 2, rows: 2},
+		"go_ora_colcount.pcapng":            {calls: 2, rows: 5},
+		"go_ora_compressed.pcapng":          {calls: 2, rows: 9},
+		"go_ora_cursor_learning_18c.pcapng": {calls: 111, rows: 111},
+		"go_ora_cursor_reexec.pcapng":       {calls: 5, rows: 5},
+		"go_ora_dml.pcapng":                 {calls: 2, rows: 2},
+		"go_ora_dml_cursor_reexec.pcapng":   {calls: 1, rows: 1},
+		"go_ora_failed_stmt.pcapng":         {calls: 1, rows: 1},
+		"go_ora_largeresult.pcapng":         {calls: 2, rows: 401},
+		"go_ora_lob.pcapng":                 {calls: 1, rows: 1},
+		"go_ora_lob_big.pcapng":             {calls: 1, rows: 1},
+		"go_ora_lob_stream.pcapng":          {calls: 2, rows: 2},
+		"go_ora_long.pcapng":                {calls: 1, rows: 1},
+		"go_ora_midfetch_fail.pcapng":       {calls: 2, rows: 14901},
+		"go_ora_mixed.pcapng":               {calls: 2, rows: 7},
+		"go_ora_negnumbers.pcapng":          {calls: 2, rows: 2},
+		"go_ora_numbers.pcapng":             {calls: 2, rows: 2},
+		"go_ora_nvarchar2.pcapng":           {calls: 2, rows: 2},
+		"go_ora_raw.pcapng":                 {calls: 2, rows: 2},
+		"go_ora_refcursor.pcapng":           {calls: 1, rows: 1},
+		"go_ora_scalar_outbinds.pcapng":     {calls: 1, rows: 1},
+		"go_ora_sevencols.pcapng":           {calls: 2, rows: 4},
+		"go_ora_temporal.pcapng":            {calls: 2, rows: 2},
+		"jdbc_thin_cursor_reexec.pcapng":    {calls: 4, rows: 4},
+		"jdbc_thin_midfetch_fail.pcapng":    {calls: 1, rows: 14900},
+		"ojdbc6_legacy.pcapng":              {calls: 4, rows: 4},
+		"python_thin.pcapng":                {calls: 4, rows: 10},
+		"python_thin_array_dml.pcapng":      {calls: 2, rows: 10},
+		"python_thin_cursor_reexec.pcapng":  {calls: 4, rows: 4},
+		"python_thin_lob.pcapng":            {calls: 1, rows: 1},
+		"python_thin_midfetch_fail.pcapng":  {calls: 1, rows: 14900},
+		"python_thin_nvarchar2.pcapng":      {calls: 1, rows: 1},
+		"sqlplus_cursor_reexec.pcapng":      {calls: 5, rows: 5},
+		"sqlplus_midfetch_fail.pcapng":      {calls: 2, rows: 14902},
+		"sqlplus_refcursor.pcapng":          {calls: 1, rows: 1},
+	}
+
+	files, err := filepath.Glob(filepath.Join("testdata", "*.pcapng"))
+	require.NoError(t, err)
+
+	for _, f := range files {
+		name := filepath.Base(f)
+
+		var got tally
+		for _, n := range replayRowsPerCall(t, name) {
+			got.calls++
+			got.rows += n
+		}
+
+		assert.Equalf(t, want[name], got, "%s: rows captured per call", name)
+	}
+}
+
+// replayRowsPerCall replays one recording through a session that captures
+// rows, and returns how many rows each call that captured any captured, in
+// the order they completed.
+func replayRowsPerCall(t *testing.T, name string) []int {
+	t.Helper()
+
+	rowStore := &captureRowStore{}
+	writer := shared.NewRowWriter(rowStore, testLogger())
+
+	t.Cleanup(func() { writer.Close(context.Background()) })
+
+	s := newTestSessionWithStorage(&store.Grant{Definition: &store.GrantDefinition{}}, true, 1_000_000, 1<<40)
+	s.rowWriter = writer
+	s.clientConn = drainedPipe(t)
+
+	var (
+		counts []int
+		last   *pendingOracleQuery
+	)
+
+	observe := func() {
+		s.trackerMu.Lock()
+		defer s.trackerMu.Unlock()
+
+		cur := s.tracker.pendingQuery
+		if cur != last && last != nil && last.rowNumber > 0 {
+			counts = append(counts, last.rowNumber)
+		}
+
+		if cur != nil && cur.rowSink == nil {
+			cur.queryPersisted = true
+			cur.queryUID = uuid.New()
+			cur.rowSink = writer.NewSinkFor(cur.queryUID)
+		}
+
+		last = cur
+	}
+
+	for _, pkt := range loadTestDump(t, name).Packets {
+		tns, err := parseTNSFromDumpPacket(pkt.Data)
+		if err != nil || tns.Type != TNSPacketTypeData {
+			continue
+		}
+
+		if pkt.Direction == dump.DirClientToServer {
+			s.interceptClientMessage(tns)
+		} else {
+			s.interceptUpstreamMessage(tns)
+		}
+
+		observe()
+	}
+
+	return counts
 }
