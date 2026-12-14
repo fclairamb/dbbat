@@ -993,11 +993,26 @@ func (s *session) resolveDatabase(connectPayload []byte) error {
 
 	s.logger = s.logger.With("service_name", s.serviceName)
 
+	// Only an Oracle row may be named here. run() dials the resolved row and
+	// relays the client's TNS bytes to it before any authentication, so a
+	// PostgreSQL, MySQL, MongoDB or SQL Server row named as the service would
+	// turn this listener into a pre-auth reachability probe and byte relay to
+	// that target. A row of another protocol reads as an unknown name and falls
+	// through to the service-name fallback, which itself filters on oracle.
+	//
+	// shared.ResolveTarget (with an oracle-only ProtocolAccepted) is not used:
+	// its rung 3 is scoped to the caller's grants, and the caller is not known
+	// yet — the user only arrives with AUTH Phase 1, after this relay starts.
 	db, err := s.store.GetServerByName(s.ctx, s.serviceName)
-	if err == nil {
+	if err == nil && db.Protocol == store.ProtocolOracle {
 		s.database = db
 
 		return nil
+	}
+
+	if err == nil {
+		s.logger.InfoContext(s.ctx, "refusing a non-Oracle server named on the Oracle listener",
+			slog.String("protocol", db.Protocol))
 	}
 
 	// Fallback: the connect string carries a raw upstream service name. That
