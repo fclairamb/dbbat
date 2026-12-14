@@ -3,19 +3,14 @@
 ## [0.37.3](https://github.com/fclairamb/dbbat/compare/v0.37.2...v0.37.3) (2026-12-14)
 
 
-### Bug Fixes
+### Security
 
-* decode MySQL string escapes in prepared statement text like the server ([#600](https://github.com/fclairamb/dbbat/issues/600)) ([f55d672](https://github.com/fclairamb/dbbat/commit/f55d672c5c0d79c7f3b7fc17f14e6ac8df0f78f3))
-* **deps:** update kubernetes monorepo to v0.37.4 ([#586](https://github.com/fclairamb/dbbat/issues/586)) ([5bceee7](https://github.com/fclairamb/dbbat/commit/5bceee7a44a88fa5a042e0103ffc878ea98abfa8))
-* **deps:** update module github.com/moby/moby/api to v1.57.1 ([#591](https://github.com/fclairamb/dbbat/issues/591)) ([90fc306](https://github.com/fclairamb/dbbat/commit/90fc3060aeea4574c94c233b0291d104f0187edf))
-* **deps:** update module github.com/urfave/cli/v3 to v3.15.0 ([#595](https://github.com/fclairamb/dbbat/issues/595)) ([923738b](https://github.com/fclairamb/dbbat/commit/923738b7237326c354953028e3bb94c26e1c26c1))
-* **deps:** update module github.com/urfave/cli/v3 to v3.15.1 ([#597](https://github.com/fclairamb/dbbat/issues/597)) ([d93f190](https://github.com/fclairamb/dbbat/commit/d93f190c7c98921c29aeceb309e133c67b63074e))
-* **deps:** update module github.com/urfave/cli/v3 to v3.15.2 ([#598](https://github.com/fclairamb/dbbat/issues/598)) ([9e12cb8](https://github.com/fclairamb/dbbat/commit/9e12cb8a89ee534a075e09c876f4ebf9525b6324))
-* **deps:** update module github.com/xdg-go/scram to v1.4.1 ([#596](https://github.com/fclairamb/dbbat/issues/596)) ([825acf7](https://github.com/fclairamb/dbbat/commit/825acf7395e42c10637d77ca858f8b601bebbaa7))
-* **deps:** update module go.mongodb.org/mongo-driver/v2 to v2.10.2 ([#590](https://github.com/fclairamb/dbbat/issues/590)) ([3008ec0](https://github.com/fclairamb/dbbat/commit/3008ec0e792cad25a0b2a12f61e6fbf637d27aaf))
-* **deps:** update module go.mongodb.org/mongo-driver/v2 to v2.11.0 ([#593](https://github.com/fclairamb/dbbat/issues/593)) ([a1a03e8](https://github.com/fclairamb/dbbat/commit/a1a03e87581c44a601a0fd0d31d9fbd5f20c03f6))
-* **deps:** update module golang.org/x/crypto to v0.61.0 ([#594](https://github.com/fclairamb/dbbat/issues/594)) ([14d70e5](https://github.com/fclairamb/dbbat/commit/14d70e56309deea2ddf57a8df3b3c1dc0703a8b3))
-* **security:** close the gaps found by the 2026-12-14 security scan ([#599](https://github.com/fclairamb/dbbat/issues/599)) ([f87d0d5](https://github.com/fclairamb/dbbat/commit/f87d0d5836c180d1b0f2876a4db4bb35aa4a4633))
+* **mysql:** decode backslash escapes in `PREPARE` / `EXECUTE IMMEDIATE` statement text the way MySQL and MariaDB do, so an escaped literal can no longer slip a statement past `block_ddl` or the always-blocked statements ([#600](https://github.com/fclairamb/dbbat/issues/600)) ([f55d672](https://github.com/fclairamb/dbbat/commit/f55d672c5c0d79c7f3b7fc17f14e6ac8df0f78f3))
+* close the Medium and Low gaps found by the 2026-12-14 security scan; among them, approval patterns that can over-match (such as `(?i)^DELETE`) now show a warning with a `\b` suggestion ([#599](https://github.com/fclairamb/dbbat/issues/599)) ([f87d0d5](https://github.com/fclairamb/dbbat/commit/f87d0d5836c180d1b0f2876a4db4bb35aa4a4633))
+
+### Dependencies
+
+* update golang.org/x/crypto to v0.61.0, go.mongodb.org/mongo-driver/v2 to v2.11.0, github.com/urfave/cli/v3 to v3.15.2, github.com/moby/moby/api to v1.57.1, github.com/xdg-go/scram to v1.4.1 and the kubernetes monorepo to v0.37.4 ([#594](https://github.com/fclairamb/dbbat/issues/594), [#593](https://github.com/fclairamb/dbbat/issues/593), [#590](https://github.com/fclairamb/dbbat/issues/590), [#598](https://github.com/fclairamb/dbbat/issues/598), [#597](https://github.com/fclairamb/dbbat/issues/597), [#595](https://github.com/fclairamb/dbbat/issues/595), [#591](https://github.com/fclairamb/dbbat/issues/591), [#596](https://github.com/fclairamb/dbbat/issues/596), [#586](https://github.com/fclairamb/dbbat/issues/586)) ([14d70e5](https://github.com/fclairamb/dbbat/commit/14d70e56309deea2ddf57a8df3b3c1dc0703a8b3), [a1a03e8](https://github.com/fclairamb/dbbat/commit/a1a03e87581c44a601a0fd0d31d9fbd5f20c03f6), [3008ec0](https://github.com/fclairamb/dbbat/commit/3008ec0e792cad25a0b2a12f61e6fbf637d27aaf), [9e12cb8](https://github.com/fclairamb/dbbat/commit/9e12cb8a89ee534a075e09c876f4ebf9525b6324), [d93f190](https://github.com/fclairamb/dbbat/commit/d93f190c7c98921c29aeceb309e133c67b63074e), [923738b](https://github.com/fclairamb/dbbat/commit/923738b7237326c354953028e3bb94c26e1c26c1), [90fc306](https://github.com/fclairamb/dbbat/commit/90fc3060aeea4574c94c233b0291d104f0187edf), [825acf7](https://github.com/fclairamb/dbbat/commit/825acf7395e42c10637d77ca858f8b601bebbaa7), [5bceee7](https://github.com/fclairamb/dbbat/commit/5bceee7a44a88fa5a042e0103ffc878ea98abfa8))
 
 ## [0.37.2](https://github.com/fclairamb/dbbat/compare/v0.37.1...v0.37.2) (2026-12-09)
 
