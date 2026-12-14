@@ -496,7 +496,7 @@ statement gate in `session.go`) reach it, so one function covers all of them.
 | …followed by `USING …` (bind values, not statement text) | same |
 | an all-literal concatenation — `EXECUTE IMMEDIATE 'DELETE ' \|\| 'FROM t'` | operands folded, then the joined text is checked |
 | `DBMS_SQL.PARSE(c, '<literal>', …)`, positional or `statement => …`, `SYS.`-qualified | same |
-| `EXECUTE IMMEDIATE v_stmt`, `'DELETE FROM ' \|\| v_tab`, `DBMS_SQL.PARSE(c, v_stmt, …)` | **refused under `read_only`/`block_ddl` only** (`shared.ErrDynamicSQLOpaque`) — see below |
+| `EXECUTE IMMEDIATE v_stmt`, `'DELETE FROM ' \|\| v_tab`, `DBMS_SQL.PARSE(c, v_stmt, …)` | **refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only** (`shared.ErrDynamicSQLOpaque`) — see below |
 | dynamic SQL nested inside dynamic SQL, an unterminated literal, a `DBMS_SQL.PARSE` whose statement argument cannot be located | **refused** whatever the grant says (`shared.ErrDynamicSQLNotCheckable`) |
 | a **stored procedure or function body** that builds SQL | out of scope: dbbat sees the call, never the body |
 
@@ -512,7 +512,7 @@ so reached inside the literal by accident of matching style rather than by desig
 It stays blocked, and is now blocked by design as well: the payload is extracted
 and the whole Oracle validator runs over it as a statement of its own.
 
-#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` only
+#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` (or `block_opaque_dynamic_sql`) only
 
 `EXECUTE IMMEDIATE v_stmt` is assembled by PL/SQL from values dbbat never sees, so
 nothing about what it runs is statically decidable. dbbat **refuses** it when the
@@ -537,6 +537,26 @@ statement to another server entirely and is **out of scope and unenforced**.
 Oracle's equivalent is a database link, and `CREATE DATABASE LINK` is already in
 `oracleBlockedPatterns`; a link that already exists is the same limitation —
 dbbat proxies one server row and cannot vouch for what another server runs.
+
+#### The always-blocked list and SQL built at run time
+
+The always-blocked list (`oracleBlockedPatterns`: `ALTER SYSTEM`, `SET CONTAINER`, `CREATE DATABASE LINK`…) applies to every statement dbbat can read,
+including literal dynamic SQL (`BEGIN EXECUTE IMMEDIATE 'ALTER SYSTEM …'; END;`): the payload is extracted and checked
+under every grant, full write included. It does **not** reach dynamic SQL built at
+run time (`EXECUTE IMMEDIATE v_stmt`, `DBMS_SQL.PARSE(c, v_stmt, …)`) under a grant without `read_only` or `block_ddl`: dbbat cannot
+tell what such a statement runs, and scanning the batch's literals for the
+keyword would not help, since the text can be assembled from `CHAR()`,
+`REVERSE()` or a column. The batch text is still recorded in `queries`.
+
+Two ways to close it:
+
+- **The upstream privilege is the real boundary.** Do not give the login dbbat
+  connects with the privilege the list exists to deny.
+- **`block_opaque_dynamic_sql`**, a grant definition control, refuses every
+  opaque form (`shared.ErrDynamicSQLOpaque`) whatever the other controls, which
+  makes the list absolute. It is off by default and changes nothing else about
+  the grant: it refuses ordinary application code that builds SQL at run time,
+  so turn it on only where that trade is wanted.
 
 #### Static PL/SQL and procedure calls under `read_only`
 
