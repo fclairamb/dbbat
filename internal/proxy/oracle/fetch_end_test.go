@@ -468,6 +468,137 @@ func TestDumpReplay_ImmediateNoDataStillCompletes(t *testing.T) {
 	}
 }
 
+// dbeaverNoRowsPayload replays dbeaver.pcapng up to its packet 153 (see
+// TestDumpReplay_ImmediateNoDataStillCompletes) and returns that packet's TTC
+// payload with the session's learned shape.
+func dbeaverNoRowsPayload(t *testing.T) ([]byte, oerShape) {
+	t.Helper()
+
+	const noRowsPacket = 153
+
+	s := newTestSession(&store.Grant{Definition: &store.GrantDefinition{}})
+	s.clientConn = drainedPipe(t)
+
+	packets := loadTestDump(t, "dbeaver.pcapng").Packets
+	require.Greater(t, len(packets), noRowsPacket)
+
+	for i, pkt := range packets[:noRowsPacket+1] {
+		tns, err := parseTNSFromDumpPacket(pkt.Data)
+		if err != nil || tns.Type != TNSPacketTypeData {
+			continue
+		}
+
+		switch {
+		case pkt.Direction == dump.DirClientToServer:
+			s.interceptClientMessage(tns)
+		case i < noRowsPacket:
+			s.interceptUpstreamMessage(tns)
+		default:
+			return extractTTCPayload(tns.Payload), s.oerShapeSnapshot()
+		}
+	}
+
+	require.FailNow(t, "packet 153 is not a server data packet")
+
+	return nil, oerShape{}
+}
+
+// A server whose ROW_HEADER is a shape rowDataStart does not read sends rows
+// the decoder walks straight past. A row value there ending in a forged
+// zero-row ORA-01403 status object must not end the call: behind a describe
+// with no located rows, the object is proven only at the offset the describe's
+// trailer walks to.
+func TestDecodeQueryResult_ForgedNoDataBehindAnUnreadRowHeaderIsHeld(t *testing.T) {
+	t.Parallel()
+
+	recorded, shape := dbeaverNoRowsPayload(t)
+
+	descs, describeEnd := parseColumnDescribesTo(recorded, shape)
+	require.NotEmpty(t, descs)
+
+	// The 19-byte describe trailer of that packet, measured.
+	const trailerLen = 19
+
+	forged := append([]byte{}, recorded[:describeEnd+trailerLen]...)
+	// A ROW_HEADER whose column count is not the describe's: rowDataStart
+	// refuses it, as it would a header shape it does not read.
+	forged = append(forged, ttcMsgRowHeader, wideRowHeaderFlag, 0x01, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, ttcMsgBindOutput)
+	require.Negative(t, rowDataStart(forged, len(descs), shape))
+	// Row values a grant holder chose, the last one ending in a forged status
+	// object reporting no row fetched, with the text closing the payload.
+	forged = append(forged, 0x04, 'a', 'c', 'm', 'e')
+	forged = append(forged, compressedSummaryObject(1, 40, 0, oraNoDataFound, 3)...)
+	forged = append(forged, noDataText...)
+
+	result := decodeQueryResultV2(forged, shape, lobRowShape(0))
+	require.NotNil(t, result)
+	require.NotEmpty(t, result.Columns, "the describe parses")
+	assert.Equal(t, fetchEndUnproven, result.End, "a status object inside row values is held, never proven")
+	assert.False(t, result.NoData)
+
+	// The recorded packet still proves its end.
+	assert.True(t, decodeQueryResultV2(recorded, shape, lobRowShape(0)).NoData)
+}
+
+// The walk behind a describe with no rows fails closed.
+func TestNoRowsBehindDescribe_FailsClosed(t *testing.T) {
+	t.Parallel()
+
+	recorded, shape := dbeaverNoRowsPayload(t)
+	_, describeEnd := parseColumnDescribesTo(recorded, shape)
+
+	trailerEnd := describeTrailerEnd(recorded, describeEnd, shape)
+	require.Equal(t, describeEnd+19, trailerEnd)
+	require.Equal(t, trailerEnd+17, returnParametersEnd(recorded, trailerEnd))
+	assert.Equal(t, rowStreamEnd{offset: trailerEnd + 17, clean: true, empty: true},
+		noRowsBehindDescribe(recorded, describeEnd, shape))
+
+	// The fixed-width dialects are not walked: their end is held.
+	assert.Equal(t, noRowStream, noRowsBehindDescribe(recorded, describeEnd, ociOERShape()))
+
+	// Without its return-parameters message, the object sits at the trailer's
+	// end.
+	bare := append(append([]byte{}, recorded[:trailerEnd]...), recorded[trailerEnd+17:]...)
+	assert.Equal(t, rowStreamEnd{offset: trailerEnd, clean: true, empty: true},
+		noRowsBehindDescribe(bare, describeEnd, shape))
+
+	trailer := func(b ...byte) []byte { return append([]byte{0xff}, b...) }
+
+	for name, payload := range map[string][]byte{
+		"cut before the date":       trailer(),
+		"a date of another length":  trailer(0x01, 0x06),
+		"a date length disagreeing": trailer(0x01, 0x07, 0x06),
+		"a date cut short":          trailer(0x01, 0x07, 0x07, 0x78),
+		"an integer wider than ub4": trailer(0x00, 0x05, 1, 2, 3, 4, 5),
+		"an integer cut short":      trailer(0x00, 0x02, 0x01),
+		"cut before the cache key":  trailer(0x00, 0x00, 0x00, 0x00, 0x00),
+		"a query-cache key":         trailer(0x00, 0x00, 0x00, 0x00, 0x00, 0x01),
+	} {
+		assert.Equal(t, -1, describeTrailerEnd(payload, 1, shape), name)
+	}
+
+	assert.Equal(t, 7, describeTrailerEnd(trailer(0x00, 0x00, 0x00, 0x00, 0x00, 0x00), 1, shape), "the shortest trailer")
+	assert.Equal(t, -1, describeTrailerEnd(recorded, 0, shape), "no describe")
+
+	rpa := func(b ...byte) []byte { return append([]byte{ttcMsgReturnParameters}, b...) }
+
+	for name, payload := range map[string][]byte{
+		"another message":         {0x04, 0x00},
+		"cut before the count":    rpa(),
+		"cut in the integers":     rpa(0x01, 0x02),
+		"an integer cut short":    rpa(0x01, 0x01, 0x02, 0x03),
+		"cut before the length":   rpa(0x00),
+		"bytes cut short":         rpa(0x00, 0x01, 0x03, 0xaa),
+		"cut before the pairs":    rpa(0x00, 0x00),
+		"key/value pairs":         rpa(0x00, 0x00, 0x01, 0x01),
+		"cut before registration": rpa(0x00, 0x00, 0x00),
+	} {
+		assert.Equal(t, -1, returnParametersEnd(payload, 0), name)
+	}
+
+	assert.Equal(t, 5, returnParametersEnd(rpa(0x00, 0x00, 0x00, 0x00), 0), "the shortest message")
+}
+
 // readFetchEnd's own bounds: the status object must report 1403, close the
 // payload, and — to be proven — sit behind a cleanly ended row stream.
 func TestReadFetchEnd_Bounds(t *testing.T) {
@@ -506,14 +637,19 @@ func TestReadFetchEnd_Bounds(t *testing.T) {
 	fixed := append(fixedSummaryObject(ociOERShape(), oraNoDataFound, 2), []byte(noDataText)...)
 	assert.Equal(t, fetchEndProven, readFetchEnd(ociOERShape(), fixed, behind))
 
-	// Behind a describe with no row stream, the object must also report that
-	// no row was fetched.
+	// Behind a describe with no row stream, the object must start exactly
+	// where the walked describe trailer ends, and report that no row was
+	// fetched.
+	empty := rowStreamEnd{offset: 0, clean: true, empty: true}
 	noRows := append(compressedSummaryObject(1, 40, 0, oraNoDataFound, 3), []byte(noDataText)...)
-	assert.Equal(t, fetchEndProven, readFetchEnd(shape, noRows, noRowsBehindDescribe(0)))
-	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, end, noRowsBehindDescribe(0)),
+	assert.Equal(t, fetchEndProven, readFetchEnd(shape, noRows, empty))
+	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, end, empty),
 		"a status object counting fetched rows behind a describe that carried none")
-	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, noRows, noRowsBehindDescribe(1)),
+	assert.Equal(t, fetchEndUnproven, readFetchEnd(shape, noRows, rowStreamEnd{offset: 1, clean: true, empty: true}),
 		"inside the describe")
+	assert.Equal(t, fetchEndUnproven,
+		readFetchEnd(shape, append([]byte("row bytes"), noRows...), empty),
+		"anywhere behind the describe but where its trailer ends")
 }
 
 // The row stream says where it stopped and how.

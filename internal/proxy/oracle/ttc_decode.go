@@ -1893,7 +1893,7 @@ func decodeQueryResultV2(ttcPayload []byte, shape oerShape, lob lobRowShape) *Qu
 		result.Rows, rowsEnd = scanRowValuesTo(ttcPayload, len(result.Columns), rowTypes, shape, lob)
 
 		if describeEnd > 0 && rowDataStart(ttcPayload, len(result.Columns), shape) < 0 {
-			rowsEnd = noRowsBehindDescribe(describeEnd)
+			rowsEnd = noRowsBehindDescribe(ttcPayload, describeEnd, shape)
 		}
 	}
 
@@ -3948,15 +3948,155 @@ var noRowStream = rowStreamEnd{offset: 0, clean: false}
 // column count was found: a query that returned no row, whose ORA-01403 follows
 // the describe straight away.
 //
-// It can be clean where noRowStream is not because the packet opens a response
-// (its first byte is the QueryResult code, not a row value's) and every byte up
-// to describeEnd was walked as describe records, so nothing a grant holder
-// selected sits before describeEnd. A server sending rows puts its ROW_HEADER
-// behind the describe, which rowDataStart reads in the session's encoding;
-// should one be missed all the same, the status object must still report zero
-// rows fetched (empty), as the server's own immediate end does.
-func noRowsBehindDescribe(describeEnd int) rowStreamEnd {
-	return rowStreamEnd{offset: describeEnd, clean: true, empty: true}
+// It names the one offset that status object may start at, walked rather than
+// searched for: the describe's trailer (describeTrailerEnd), then at most one
+// return-parameters message (returnParametersEnd). That exactness is the point.
+// rowDataStart can miss a real ROW_HEADER — a shape it does not read — and the
+// row values behind it are what a grant holder chooses; were the object allowed
+// anywhere behind the describe, a value ending in a forged status object would
+// end the call. A ROW_HEADER opens with 0x06, so a server that sends rows puts
+// that byte, never a status object's 0x04, at the walked offset. The object
+// must also report that no row was fetched (empty), as the server's own
+// immediate end does.
+//
+// Measured on the corpus (dbeaver_full_session.pcapng): the trailer is 19
+// bytes and a 17-byte return-parameters message sits between it and the object.
+// A dialect whose trailer is not walked (the fixed-width ones), or a trailer
+// that does not walk, gives noRowStream: the end is held, never proven.
+func noRowsBehindDescribe(payload []byte, describeEnd int, shape oerShape) rowStreamEnd {
+	at := describeTrailerEnd(payload, describeEnd, shape)
+	if at < 0 {
+		return noRowStream
+	}
+
+	if end := returnParametersEnd(payload, at); end >= 0 {
+		at = end
+	}
+
+	return rowStreamEnd{offset: at, clean: true, empty: true}
+}
+
+// describeTrailerFixedInts is how many compressed integers of the describe
+// trailer stand between its current date and its query-cache key: dcbflag,
+// dcbmdbz, dcbmnpr and dcbmxpr (python-oracledb's _process_describe_info).
+const describeTrailerFixedInts = 4
+
+// describeTrailerDateLen is the length of the current date a describe trailer
+// carries, when it carries one: an Oracle DATE.
+const describeTrailerDateLen = 7
+
+// describeTrailerMaxIntLen is the widest a trailer integer may be: they are
+// ub4s.
+const describeTrailerMaxIntLen = 4
+
+// describeTrailerEnd walks the fields a thin describe carries behind its last
+// column record — a length then the current date, four integers, and the
+// length of a query-cache key — and returns the offset just past them, or -1
+// when they do not walk. It is pinned to what the corpus carries, so that a
+// walk started off by a byte cannot run far: the date is absent or seven bytes,
+// each integer is a ub4, and the query-cache key is empty. The fixed-width
+// dialects are not walked (-1): no recording ends one of their describes with
+// no rows, so their layout is not pinned.
+func describeTrailerEnd(payload []byte, at int, shape oerShape) int {
+	if shape.fixedWidth || at <= 0 || at >= len(payload) {
+		return -1
+	}
+
+	dateLen, n := readCompressedInt(payload[at:])
+	if n == 0 || dateLen != 0 && dateLen != describeTrailerDateLen {
+		return -1
+	}
+
+	pos := at + n
+	if dateLen > 0 {
+		if pos >= len(payload) || int(payload[pos]) != dateLen {
+			return -1
+		}
+
+		pos += 1 + dateLen
+	}
+
+	for range describeTrailerFixedInts {
+		if pos >= len(payload) || int(payload[pos]) > describeTrailerMaxIntLen {
+			return -1
+		}
+
+		_, n = readCompressedInt(payload[pos:])
+		if n == 0 {
+			return -1
+		}
+
+		pos += n
+	}
+
+	if pos >= len(payload) || payload[pos] != 0 {
+		return -1
+	}
+
+	return pos + 1
+}
+
+// ttcMsgReturnParameters is the TTC message a server may put between a
+// describe's trailer and the status object that ends the call.
+const ttcMsgReturnParameters = 0x08
+
+// returnParametersEnd walks a return-parameters message at payload[at]
+// (python-oracledb's _process_return_parameters): a count then that many
+// integers, a length then that many bytes, a key/value pair count — which must
+// be zero, since no recording carries a pair — and a length then that many
+// registration bytes. It returns the offset past it, or -1.
+func returnParametersEnd(payload []byte, at int) int {
+	if at >= len(payload) || payload[at] != ttcMsgReturnParameters {
+		return -1
+	}
+
+	pos := at + 1
+
+	count, n := readCompressedInt(payload[pos:])
+	if n == 0 {
+		return -1
+	}
+
+	pos += n
+
+	for range count {
+		if pos >= len(payload) {
+			return -1
+		}
+
+		_, n = readCompressedInt(payload[pos:])
+		if n == 0 {
+			return -1
+		}
+
+		pos += n
+	}
+
+	pos = skipRawBytes(payload, pos)
+	if pos < 0 || pos >= len(payload) {
+		return -1
+	}
+
+	if pairs, n := readCompressedInt(payload[pos:]); n == 0 || pairs != 0 {
+		return -1
+	}
+
+	return skipRawBytes(payload, pos+1)
+}
+
+// skipRawBytes skips a compressed length at payload[at] and that many bytes
+// behind it, returning the offset past them or -1.
+func skipRawBytes(payload []byte, at int) int {
+	if at >= len(payload) {
+		return -1
+	}
+
+	size, n := readCompressedInt(payload[at:])
+	if n == 0 || at+n+size > len(payload) {
+		return -1
+	}
+
+	return at + n + size
 }
 
 // parseRowStreamTo is parseRowStream reporting where the stream stopped.

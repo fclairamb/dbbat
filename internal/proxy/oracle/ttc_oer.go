@@ -825,7 +825,8 @@ const (
 // a continuation that starts inside a long value, or whose columns are not
 // known, is user bytes from its first byte on. The one exception is the
 // immediate end of a query with no rows (rows.empty, see noRowsBehindDescribe):
-// there the object must also report that no row was fetched. Otherwise — a row
+// there the object must start exactly at rows.offset, the end of the walked
+// describe trailer, and report that no row was fetched. Otherwise — a row
 // the walk could not follow, a LOB or LONG fetch whose framing is not read, a
 // stream cut by the packet boundary, no stream at all — it is only unproven, and
 // the caller holds the call rather than completing it.
@@ -860,7 +861,7 @@ func readFetchEnd(shape oerShape, payload []byte, rows rowStreamEnd) fetchEnd {
 			continue
 		}
 
-		if rows.clean && i >= rows.offset && (!rows.empty || info.CurRowNumber == 0) {
+		if rows.clean && (i == rows.offset || !rows.empty && i > rows.offset) && (!rows.empty || info.CurRowNumber == 0) {
 			return fetchEndProven
 		}
 
