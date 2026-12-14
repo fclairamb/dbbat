@@ -436,6 +436,19 @@ func parseDocumentSequence(rest []byte) (opMsgSection, int, error) {
 	return opMsgSection{kind: 1, identifier: identifier, documents: docs}, size, nil
 }
 
+// documentSequences returns the kind-1 sections, in wire order.
+func (m *opMsg) documentSequences() []opMsgSection {
+	var out []opMsgSection
+
+	for _, s := range m.sections {
+		if s.kind == 1 {
+			out = append(out, s)
+		}
+	}
+
+	return out
+}
+
 // body returns the first kind-0 section document — the command body.
 func (m *opMsg) commandBody() (bson.Raw, bool) {
 	for _, s := range m.sections {
