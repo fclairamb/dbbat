@@ -238,6 +238,14 @@ MySQL-specific blocked patterns) plus the `handler.switchDatabase` decision. A
 second, laxer rule set for dynamic SQL would turn every control into a
 suggestion.
 
+The escapes are **decoded the way the server decodes them**
+(`mysqlUnescape`: `\0 \b \n \r \t \Z`, the quotes and the backslash; `\%`
+and `\_` keep their backslash; any other `\X` is `X`), so the checked text is
+the statement the server prepares. Copying the escaped byte instead read a
+leading `\t` (a tab, whitespace to the server) as a `t` glued to the first
+keyword, which no rule recognized. dbbat assumes backslash escapes are on, the
+server default; `NO_BACKSLASH_ESCAPES` is not followed.
+
 | Form | Treatment |
 |------|-----------|
 | `PREPARE <name> FROM '<literal>'` / `"<literal>"` | statement text extracted, then classified and switch-checked like an ordinary statement |

@@ -1309,9 +1309,11 @@ func (p *useScanner) mysqlStatementValue(allowUsing bool) (DynamicSQL, bool) {
 // accepts both quote characters — and returns its contents.
 //
 // Doubling and backslash escapes both terminate correctly, which is what makes
-// the end of the literal reliable. The escaped byte itself is copied rather than
-// decoded (`\n` yields `n`): the text is only ever re-scanned for keywords and
-// blocked patterns, and none of those needs an escape sequence to be spelled.
+// the end of the literal reliable. An escape is decoded the way the server
+// decodes it (mysqlUnescape), because the text is re-scanned for keywords and
+// blocked patterns and has to be the statement the server will prepare: copying
+// the escaped byte instead turned a leading `\t` (a tab, whitespace to the
+// server) into a `t` glued to the first keyword, which no rule recognized.
 func (p *useScanner) mysqlLiteral() (string, bool) {
 	q := p.s[p.i]
 	p.i++
@@ -1325,7 +1327,7 @@ func (p *useScanner) mysqlLiteral() (string, bool) {
 				return "", false
 			}
 
-			b.WriteByte(p.s[p.i+1])
+			b.WriteString(mysqlUnescape(p.s[p.i+1]))
 			p.i += 2
 
 		case c != q:
@@ -1344,4 +1346,32 @@ func (p *useScanner) mysqlLiteral() (string, bool) {
 	}
 
 	return "", false
+}
+
+// mysqlUnescape is what MySQL and MariaDB make of a backslash followed by c in a
+// string literal, with backslash escapes on (the default SQL mode): the escape
+// sequences of the "String Literals" table, `\%` and `\_` kept with their
+// backslash (they only mean something to LIKE), and any other character standing
+// for itself.
+func mysqlUnescape(c byte) string {
+	switch c {
+	case '0':
+		return "\x00"
+	case 'b':
+		return "\b"
+	case 'n':
+		return "\n"
+	case 'r':
+		return "\r"
+	case 't':
+		return "\t"
+	case 'Z':
+		return "\x1a"
+	case '%', '_':
+		return string([]byte{'\\', c})
+	default:
+		// A byte, not a rune: the lead byte of a multibyte character stays
+		// itself, and its continuation bytes follow as ordinary text.
+		return string([]byte{c})
+	}
 }
