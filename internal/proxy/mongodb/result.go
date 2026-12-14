@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -392,10 +393,21 @@ var credentialCommands = map[string]bool{
 	"authenticate": true,
 }
 
-// buildSQLText renders a command as "<name> <canonical-ExtJSON-of-body>",
-// truncated to maxSQLTextLen (contract: query logging). A credential command
-// is rendered as "<name> (redacted)".
-func buildSQLText(cmd string, body bson.Raw) string {
+// buildSQLText renders a command for storage: renderCommand truncated to
+// maxSQLTextLen (contract: query logging). This is what the queries row and an
+// approval hold record carry; approval patterns match the full renderCommand.
+func buildSQLText(cmd string, body bson.Raw, sequences ...opMsgSection) string {
+	// Relaxed Extended JSON writes non-ASCII as raw UTF-8, so the cut must
+	// land on a rune boundary or the query insert fails.
+	return shared.TruncateOnRune(renderCommand(cmd, body, sequences), maxSQLTextLen)
+}
+
+// renderCommand renders a command as "<name> <canonical-ExtJSON>", untruncated.
+// Each kind-1 document sequence (insert's documents, update's updates, …) is
+// merged into the rendered document as `"<identifier>":[<docs>]`, the way the
+// server merges it into the command, so a pattern can match what it carries. A
+// credential command is rendered as "<name> (redacted)", payload never read.
+func renderCommand(cmd string, body bson.Raw, sequences []opMsgSection) string {
 	if credentialCommands[cmd] {
 		return cmd + " (redacted)"
 	}
@@ -405,9 +417,62 @@ func buildSQLText(cmd string, body bson.Raw) string {
 		return cmd
 	}
 
-	// Relaxed Extended JSON writes non-ASCII as raw UTF-8, so the cut must
-	// land on a rune boundary or the query insert fails.
-	return shared.TruncateOnRune(cmd+" "+string(extJSON), maxSQLTextLen)
+	var b strings.Builder
+
+	b.WriteString(cmd)
+	b.WriteByte(' ')
+
+	if len(sequences) == 0 || len(extJSON) < 2 {
+		b.Write(extJSON)
+
+		return b.String()
+	}
+
+	// Drop the closing brace, append the sequences, close again.
+	b.Write(extJSON[:len(extJSON)-1])
+
+	needComma := len(extJSON) > 2 // "{}" has no member to follow
+
+	for _, seq := range sequences {
+		if needComma {
+			b.WriteByte(',')
+		}
+
+		needComma = true
+
+		writeDocumentSequence(&b, seq)
+	}
+
+	b.WriteByte('}')
+
+	return b.String()
+}
+
+// writeDocumentSequence writes one kind-1 section as `"<identifier>":[<docs>]`.
+// A document that cannot be rendered is written as null so the rest of the
+// sequence stays matchable.
+func writeDocumentSequence(b *strings.Builder, seq opMsgSection) {
+	id, _ := json.Marshal(seq.identifier)
+
+	b.Write(id)
+	b.WriteString(":[")
+
+	for i, doc := range seq.documents {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+
+		ej, err := bson.MarshalExtJSON(doc, false, false)
+		if err != nil {
+			b.WriteString("null")
+
+			continue
+		}
+
+		b.Write(ej)
+	}
+
+	b.WriteByte(']')
 }
 
 // extractParams pulls session/transaction metadata (lsid, txnNumber) into the

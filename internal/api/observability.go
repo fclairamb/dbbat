@@ -919,6 +919,21 @@ func (s *Server) handleDeleteConnectionDump(c *gin.Context) {
 		sizeBytes, sizeKnown = loc.localInfo.Size(), true
 	}
 
+	// An upload may have been in flight when the capture was resolved: the
+	// spool file was there and no key yet. Re-reading the key after removing
+	// the file closes that window from this side — a key recorded before the
+	// removal is seen here, and an upload that records its key after the
+	// removal sees the spool file gone and undoes itself (dump.Uploader).
+	uploadMayBeInFlight := false
+
+	if loc.localInfo != nil && s.dumpStorage != nil {
+		if key := s.remoteDumpKey(c, uid); key != "" {
+			loc.remoteKey = key
+		}
+
+		uploadMayBeInFlight = loc.remoteKey == ""
+	}
+
 	if loc.remoteKey != "" {
 		if size, err := s.dumpStorage.Stat(c.Request.Context(), loc.remoteKey); err == nil && !sizeKnown {
 			sizeBytes, sizeKnown = size, true
@@ -937,28 +952,50 @@ func (s *Server) handleDeleteConnectionDump(c *gin.Context) {
 		locations = append(locations, "remote")
 	}
 
-	s.auditDumpDeleted(c, uid, locations, loc.remoteKey, sizeBytes, sizeKnown)
+	s.auditDumpDeleted(c, dumpDeletion{
+		uid:                 uid,
+		locations:           locations,
+		key:                 loc.remoteKey,
+		size:                sizeBytes,
+		sizeKnown:           sizeKnown,
+		uploadMayBeInFlight: uploadMayBeInFlight,
+	})
 
 	c.Status(http.StatusNoContent)
 }
 
+// dumpDeletion is what one capture delete did, for its audit entry.
+type dumpDeletion struct {
+	uid                 uuid.UUID
+	locations           []string
+	key                 string
+	size                int64
+	sizeKnown           bool
+	uploadMayBeInFlight bool
+}
+
 // auditDumpDeleted writes the chained dump.deleted entry. A failure to write it
 // is logged, not returned: the capture is already gone.
-func (s *Server) auditDumpDeleted(
-	c *gin.Context, uid uuid.UUID, locations []string, key string, size int64, sizeKnown bool,
-) {
+func (s *Server) auditDumpDeleted(c *gin.Context, d dumpDeletion) {
 	details := map[string]any{
-		"connection_uid": uid,
+		"connection_uid": d.uid,
 		"source":         "api",
-		"locations":      locations,
+		"locations":      d.locations,
 	}
 
-	if key != "" {
-		details["key"] = key
+	if d.key != "" {
+		details["key"] = d.key
 	}
 
-	if sizeKnown {
-		details["size_bytes"] = size
+	if d.sizeKnown {
+		details["size_bytes"] = d.size
+	}
+
+	if d.uploadMayBeInFlight {
+		// Only the local copy was removed and blob storage is configured: an
+		// upload of it may have been running. It undoes itself when it sees
+		// the spool file gone; this flag explains any object seen before that.
+		details["upload_may_be_in_flight"] = true
 	}
 
 	raw, err := json.Marshal(details)

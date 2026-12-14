@@ -318,7 +318,7 @@ The shape:
   "status": "approval_pending",
   "execution_id": "9f2c…",
   "query_uid": "0192…",          // the statement a human is being shown
-  "approval_pattern": "(?i)^\\s*DELETE",
+  "approval_pattern": "(?i)\\bDELETE\\b",
   "message": "…call await_approval with this execution_id…"
 }
 ```
@@ -426,7 +426,7 @@ Related settings that shape what an agent can do, all pre-existing:
   attribution, grants and quotas are per-user. An agent sharing a human's key
   makes `/queries` unreadable and makes self-approval indistinguishable.
 - **Approval patterns are the control that matters here.** An agent is a client
-  that can write a `DELETE` it did not fully think through; `(?i)^\s*DELETE\s+FROM`
+  that can write a `DELETE` it did not fully think through; `(?i)\bDELETE\s+FROM\b`
   on the definition is what puts a human in front of it.
 - **Prefer short grants.** Nothing about MCP changes the expiry model, and an
   agent with a two-hour grant is exactly as bounded as a human with one.

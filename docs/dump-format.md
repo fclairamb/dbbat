@@ -386,8 +386,13 @@ does it:
   `source: "retention"` and no actor, one entry per expired file.
 
 The details carry `connection_uid`, `locations` (`local`, `remote` or both),
-`size_bytes` when known and, for a bucket object, `key`. A delete that fails
-writes no entry. A capture that is gone without such an entry was not removed
+`size_bytes` when known and, for a bucket object, `key`. When only the local
+spool copy was removed and an upload bucket is configured, the entry also
+carries `upload_may_be_in_flight: true`: an upload of that capture may have been
+running. The uploader re-checks the spool file before committing the object,
+before recording its key and after, and undoes what it did (object and key) if
+the file is gone, so the delete wins; the flag explains an object seen in the
+bucket meanwhile. A delete that fails writes no entry. A capture that is gone without such an entry was not removed
 by dbbat.
 
 ## Reading

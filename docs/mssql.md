@@ -608,6 +608,37 @@ does not fail closed on a literal left open: under a full-write grant that is th
 server's syntax error to report. Both keywords are also in the `read_only` list,
 and `RESTORE` in the `block_ddl` one.
 
+"Whatever the grant" covers every statement dbbat can read. A `BACKUP` built at
+run time (`EXEC(@v)`) is opaque, and under full write it is forwarded: see "The
+always-blocked list and SQL built at run time" below for the
+`block_opaque_dynamic_sql` control and the upstream privilege that close it.
+
+### `SHUTDOWN`, `RECONFIGURE` and administrative `DBCC`
+
+Every dbbat session shares the server's upstream login, and when that login
+holds server-level permissions (`sysadmin`, `serveradmin`) the instance verbs
+act on the whole instance, not on the database a grant is scoped to.
+`shared.ValidateMSSQLBatch` therefore refuses:
+
+- `SHUTDOWN` (with or without `WITH NOWAIT`) and `RECONFIGURE` (with or without
+  `WITH OVERRIDE`) under **every** grant, full write included, with
+  `shared.ErrMSSQLPatternBlocked` (`mssqlBlockedStatements`);
+- `DBCC` under `read_only` (`ErrReadOnlyViolation`) and `block_ddl`
+  (`ErrDDLBlocked`), except the subcommands that only read: `SHOW_STATISTICS`,
+  `USEROPTIONS`, `SQLPERF`, `INPUTBUFFER` and `OPENTRAN`. Full write allows every
+  `DBCC`.
+
+The verbs only count where a statement starts (`mssqlAtStatementStart`), so a
+column, alias or table named `shutdown` stays a read. T-SQL needs no separator,
+so "where a statement starts" is decided the other way round: a verb is *not* a
+statement start only behind an operator, a `,`, a `(` or a word that expects an
+operand or a name (`SELECT`, `AS`, `FROM`, `WHERE`, `AND`, `SET`, `EXEC`, …).
+Anywhere else it counts, which fails closed: `SELECT 1 shutdown` is refused, as
+SQL Server (where the three verbs are reserved) reads it as two statements.
+Literals, comments, bracketed identifiers, variables and qualified names are
+stepped over, and the check runs on every dynamic payload (`EXEC('SHUTDOWN')`,
+`sp_executesql N'DBCC …'`).
+
 ### `USE <db>`, and what is deliberately not enforced next to it
 
 TDS pins nothing. The LOGIN7 database field sets the session's *initial* context,
@@ -690,8 +721,8 @@ laxer rule set for dynamic SQL would turn every control into a suggestion:
 | `sp_executesql` and the family sent as an **RPC** | already enforced, unchanged — see "RPC is enforced, not log-only" |
 | dynamic SQL nested inside dynamic SQL | **refused** (`shared.ErrDynamicSQLNotCheckable`) rather than unwrapped further |
 | a statement argument that cannot be located at all | **refused**, same error |
-| `EXEC [sp_executesql] N'…'`, `EXEC "sys"."sp_executesql" …` — a SQL-carrying procedure named behind a delimiter | **refused under every grant** (`ErrUncheckableSQLProcedure`; `ErrDynamicSQLOpaque` under `read_only`/`block_ddl`) — see "`USE <db>`" above |
-| `EXEC(@sql)`, `EXEC sp_executesql @sql`, `@stmt = @sql`, `EXEC('USE ' + @db)`, `EXEC sp_prepare @h OUT, NULL, @sql, 1` | **refused under `read_only`/`block_ddl` only** (`shared.ErrDynamicSQLOpaque`) — see below |
+| `EXEC [sp_executesql] N'…'`, `EXEC "sys"."sp_executesql" …` — a SQL-carrying procedure named behind a delimiter | **refused under every grant** (`ErrUncheckableSQLProcedure`; `ErrDynamicSQLOpaque` under `read_only`/`block_ddl`/`block_opaque_dynamic_sql`) — see "`USE <db>`" above |
+| `EXEC(@sql)`, `EXEC sp_executesql @sql`, `@stmt = @sql`, `EXEC('USE ' + @db)`, `EXEC sp_prepare @h OUT, NULL, @sql, 1` | **refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only** (`shared.ErrDynamicSQLOpaque`) — see below |
 | `EXEC dbo.some_proc`, `EXEC dbo.p @a = 1` | an ordinary procedure call, not dynamic SQL: opaque, and failed closed under a restrictive grant (`ErrOpaqueProcedureBlocked`) on both the RPC and the SQLBatch path, including `EXEC sp_cursor …` written as batch text and a call inside an `sp_executesql` payload. `EXEC sp_executesql …` and the other SQL-carrying procedures are checked on their statement instead |
 | `EXEC(…) AT <linked_server>` | **out of scope and unenforced** — see below |
 
@@ -728,7 +759,7 @@ and any concatenation with a non-literal operand, is assembled by the server fro
 values dbbat never sees, so nothing about what it runs is statically decidable.
 Closing that properly would need dbbat to evaluate T-SQL, which it does not do.
 
-#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` only
+#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` (or `block_opaque_dynamic_sql`) only
 
 dbbat **refuses** such a statement when the active grant carries `read_only`
 **or** `block_ddl` — the two controls whose meaning a run-time-built statement
@@ -747,6 +778,30 @@ Oracle, from the same function (`shared.ValidateDynamicSQL`).
 
 A decidable payload is still just checked, so this is not a blanket refusal of
 dynamic SQL: `EXEC('SELECT 1')` runs under a read-only grant.
+
+#### The always-blocked list and SQL built at run time
+
+The always-blocked list (`mssqlBlockedPatterns`, `mssqlBlockedStatements`: `BACKUP`, `RESTORE`, `SHUTDOWN`, `RECONFIGURE`) applies to every statement dbbat can read,
+including literal dynamic SQL (`EXEC('BACKUP …')`, `sp_executesql N'RESTORE …'`): the payload is extracted and checked
+under every grant, full write included. It does **not** reach dynamic SQL built at
+run time (`DECLARE @v …; EXEC(@v)`, `EXEC sp_executesql @v`) under a grant without `read_only` or `block_ddl`: dbbat cannot
+tell what such a statement runs, and scanning the batch's literals for the
+keyword would not help, since the text can be assembled from `CHAR()`,
+`REVERSE()` or a column. The batch text is still recorded in `queries`.
+
+Two ways to close it:
+
+- **The upstream privilege is the real boundary.** Do not give the login dbbat
+  connects with the privilege the list exists to deny.
+- **`block_opaque_dynamic_sql`**, a grant definition control, refuses every
+  opaque form (`shared.ErrDynamicSQLOpaque`) whatever the other controls, which
+  makes the list absolute. It is off by default and changes nothing else about
+  the grant: it refuses ordinary application code that builds SQL at run time,
+  so turn it on only where that trade is wanted.
+
+So under full write, `EXEC(@v)` with `@v` holding a `BACKUP DATABASE … TO
+DISK/URL` runs it when the login holds `db_backupoperator` or more, and a
+`RESTORE … WITH REPLACE` when it holds `dbcreator`/`sysadmin`.
 
 Unwrapping stops at one level. A `EXEC('EXEC(''…'')')` is refused, not unwrapped
 again: recursion has to stop somewhere, and stopping *silently* would leave a

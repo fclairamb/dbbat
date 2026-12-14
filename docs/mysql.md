@@ -251,8 +251,8 @@ server default; `NO_BACKSLASH_ESCAPES` is not followed.
 | `PREPARE <name> FROM '<literal>'` / `"<literal>"` | statement text extracted, then classified and switch-checked like an ordinary statement |
 | `EXECUTE IMMEDIATE '<literal>'` (MariaDB), with or without `USING …` | same |
 | `EXECUTE <name>` whose `PREPARE` dbbat read and cleared | allowed |
-| `EXECUTE <name>` whose `PREPARE` dbbat could **not** vouch for | refused under `read_only`/`block_ddl` only — see below |
-| `PREPARE … FROM @sql`, `FROM CONCAT('USE ', @db)`, `EXECUTE IMMEDIATE @sql` | refused under `read_only`/`block_ddl` only, as `ErrDynamicSQLOpaque` |
+| `EXECUTE <name>` whose `PREPARE` dbbat could **not** vouch for | refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only — see below |
+| `PREPARE … FROM @sql`, `FROM CONCAT('USE ', @db)`, `EXECUTE IMMEDIATE @sql` | refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only, as `ErrDynamicSQLOpaque` |
 | a nested `PREPARE`/`EXECUTE`, an unterminated literal, `FROM 'USE ' 'otherdb'` | **refused** whatever the grant says (`ErrPreparedTextNotCheckable` on the switch path, `shared.ErrDynamicSQLNotCheckable` on the control path) |
 
 So `PREPARE s FROM 'DELETE FROM t'` is refused under `read_only` exactly as a
@@ -266,7 +266,7 @@ shape of the one this closes. So is a literal dbbat cannot read whole — MySQL
 concatenates adjacent literals, so `FROM 'USE ' 'otherdb'` would leave dbbat
 holding half a statement.
 
-#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` only
+#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` (or `block_opaque_dynamic_sql`) only
 
 `PREPARE s FROM @sql` is assembled by the server from values dbbat never sees, so
 nothing about what it runs is statically decidable. dbbat **refuses** it when the
@@ -305,6 +305,26 @@ statement to another server entirely and is **out of scope and unenforced** (see
 docs/mssql.md). MySQL's nearest equivalent is a `FEDERATED` table, and it is the
 same limitation for the same reason — dbbat proxies one server row and cannot
 vouch for what another server runs.
+
+#### The always-blocked list and SQL built at run time
+
+The always-blocked list (`mysqlBlockedPatterns`: `SHUTDOWN`, `RESTART`, `SET GLOBAL`…) applies to every statement dbbat can read,
+including literal dynamic SQL (`PREPARE s FROM 'SHUTDOWN'`): the payload is extracted and checked
+under every grant, full write included. It does **not** reach dynamic SQL built at
+run time (`PREPARE s FROM @sql`, `EXECUTE IMMEDIATE @sql`, and `EXECUTE` of a name whose `PREPARE` was opaque) under a grant without `read_only` or `block_ddl`: dbbat cannot
+tell what such a statement runs, and scanning the batch's literals for the
+keyword would not help, since the text can be assembled from `CHAR()`,
+`REVERSE()` or a column. The batch text is still recorded in `queries`.
+
+Two ways to close it:
+
+- **The upstream privilege is the real boundary.** Do not give the login dbbat
+  connects with the privilege the list exists to deny.
+- **`block_opaque_dynamic_sql`**, a grant definition control, refuses every
+  opaque form (`shared.ErrDynamicSQLOpaque`) whatever the other controls, which
+  makes the list absolute. It is off by default and changes nothing else about
+  the grant: it refuses ordinary application code that builds SQL at run time,
+  so turn it on only where that trade is wanted.
 
 ## Database Model
 

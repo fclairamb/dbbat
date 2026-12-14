@@ -68,7 +68,7 @@ var (
 	knownRoles        = []string{store.RoleAdmin, store.RoleViewer, store.RoleConnector}
 	knownProtocols    = []string{store.ProtocolPostgreSQL, store.ProtocolOracle, store.ProtocolMySQL, store.ProtocolMariaDB, store.ProtocolMongoDB, store.ProtocolMSSQL}
 	knownTunnels      = []string{store.ProtocolSSH, store.ProtocolKubernetes}
-	knownControls     = []string{store.ControlReadOnly, store.ControlBlockCopy, store.ControlBlockDDL}
+	knownControls     = []string{store.ControlReadOnly, store.ControlBlockCopy, store.ControlBlockDDL, store.ControlBlockOpaqueDynamicSQL}
 	knownIdentityKind = []string{store.IdentityTypeSlack, "oidc"}
 )
 

@@ -320,7 +320,7 @@ func approvalMatchableSQL(sql string, dialect ApprovalDialect) (string, bool) {
 // against the SQL shown in /queries, so rewriting the statement first would
 // make patterns behave differently from what the UI displays.
 //
-// The cost is that `^DELETE` does not match `delete from …`. Patterns should
+// The cost is that `\bDELETE` does not match `delete from …`. Patterns should
 // carry `(?i)` — which the definition form's placeholder and docs/approvals.md
 // both teach — because a pattern that misses is a hold that never happens.
 func NormalizeSQL(sql string) string {
@@ -443,6 +443,7 @@ func (c *CompiledApprovalPatterns) MatchDialect(sql string, dialect ApprovalDial
 
 	normalized := NormalizeSQL(sql)
 	stripped, hasStripped := approvalMatchableSQL(sql, dialect)
+	statements := approvalStatements(sql, dialect)
 
 	for _, e := range c.entries {
 		if e.Regexp == nil {
@@ -452,9 +453,66 @@ func (c *CompiledApprovalPatterns) MatchDialect(sql string, dialect ApprovalDial
 		if e.Regexp.MatchString(normalized) || (hasStripped && e.Regexp.MatchString(stripped)) {
 			return e.Pattern, true
 		}
+
+		for _, stmt := range statements {
+			if e.Regexp.MatchString(stmt) {
+				return e.Pattern, true
+			}
+		}
 	}
 
 	return "", false
+}
+
+// approvalStatements is the third set of texts approval patterns are tested
+// against: each statement of a multi-statement text, for the dialects where
+// the text can be split soundly. Without it, a pattern anchored with `^` (the
+// shape operators naturally write) only sees the first statement, so
+// `SELECT 1; DELETE FROM t` walks past `(?i)^\s*DELETE\s+FROM`.
+//
+// Only PostgreSQL splits: a simple Query message can carry several
+// statements, and SplitPostgresStatements reads literals, identifiers and
+// dollar quotes with the same lexer as the normalizer. MySQL is
+// single-statement (dbbat never offers CLIENT_MULTI_STATEMENTS). T-SQL
+// batches need no separator and PL/SQL blocks nest, so neither splits
+// soundly: patterns there must use word boundaries, which the validate-patterns
+// endpoint warns about (ApprovalPatternStartAnchored). It returns nil when the
+// text is a single statement, since the whole-text passes already cover it.
+func approvalStatements(sql string, dialect ApprovalDialect) []string {
+	if dialect != ApprovalDialectPostgres || !strings.Contains(sql, ";") {
+		return nil
+	}
+
+	parts := SplitPostgresStatements(sql)
+	if len(parts) < 2 {
+		return nil
+	}
+
+	for i, part := range parts {
+		parts[i] = strings.Join(strings.Fields(part), " ")
+	}
+
+	return parts
+}
+
+// startAnchorPrefix matches the leading inline flag groups of a pattern
+// (`(?i)`, `(?is)`, `(?-s)`…) followed by a start anchor (`^` or `\A`).
+var startAnchorPrefix = regexp.MustCompile(`^(?:\(\?[a-zA-Z-]*\))*(?:\^|\\A)`)
+
+// ApprovalPatternStartAnchoredWarning is the warning the validate-patterns
+// endpoint returns for a pattern ApprovalPatternStartAnchored flags.
+const ApprovalPatternStartAnchoredWarning = "anchored at the start (^): it only sees the first statement " +
+	"of a SQL Server batch, an Oracle PL/SQL block or a PostgreSQL CTE, so a matching statement placed later " +
+	"is not held. Use word boundaries instead, e.g. (?i)\\bDELETE\\s+FROM\\b"
+
+// ApprovalPatternStartAnchored reports whether an approval pattern is anchored
+// at the start of the text with `^` or `\A`, after optional inline flag
+// groups. Such a pattern still compiles and is matched literally, but it only
+// sees where a statement starts, and text that cannot be split into
+// statements (T-SQL batches, PL/SQL blocks, CTEs) hides every statement but
+// the first from it.
+func ApprovalPatternStartAnchored(pattern string) bool {
+	return startAnchorPrefix.MatchString(strings.TrimSpace(pattern))
 }
 
 // HoldRequest is one parked statement.

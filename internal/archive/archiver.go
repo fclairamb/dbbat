@@ -134,6 +134,9 @@ type PassResult struct {
 	Deleted  int
 	// Bounded is true when the pass stopped on its bound: more is due.
 	Bounded bool
+	// SealMismatches counts the due archives left in place because their
+	// connection row disagrees with its sealed connection.archived entry.
+	SealMismatches int
 }
 
 // Pass runs the archive phases of a sweeper pass: archive due connections, then
@@ -155,8 +158,8 @@ func (a *Archiver) Pass(ctx context.Context) (PassResult, error) {
 		firstErr = err
 	}
 
-	deleted, dbounded, err := a.deleteDue(ctx, instance)
-	res.Deleted = deleted
+	deleted, mismatches, dbounded, err := a.deleteDue(ctx, instance)
+	res.Deleted, res.SealMismatches = deleted, mismatches
 	res.Bounded = res.Bounded || dbounded
 
 	if err != nil && firstErr == nil {
@@ -363,20 +366,25 @@ func (a *Archiver) ArchiveConnection(ctx context.Context, cand store.ArchiveCand
 	return seal, nil
 }
 
-func (a *Archiver) deleteDue(ctx context.Context, instance store.InstanceRetention) (int, bool, error) {
+// deleteDue deletes the archives past their delete window. The key it deletes
+// is the one sealed in the connection's connection.archived entry, never the
+// unsealed archive_key column alone: a row that disagrees with its seal (a
+// store writer pointing one connection at another's object) is left in place,
+// logged and counted, for `dbbat audit verify --rows` to report.
+func (a *Archiver) deleteDue(ctx context.Context, instance store.InstanceRetention) (int, int, bool, error) {
 	due, err := a.store.ListArchivesDueForDeletion(ctx, instance, MaxDeletesPerPass, time.Now())
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 
 	var (
-		done    int
-		firstEr error
+		done, mismatches int
+		firstEr          error
 	)
 
 	for _, ref := range due {
 		if ctx.Err() != nil {
-			return done, false, ctx.Err()
+			return done, mismatches, false, ctx.Err()
 		}
 
 		// The list was read earlier in the pass: an edit since then may have
@@ -393,6 +401,28 @@ func (a *Archiver) deleteDue(ctx context.Context, instance store.InstanceRetenti
 		if !still {
 			continue
 		}
+
+		// ArchiveStillDue just saw the row archived and not deleted, so any
+		// error here is a seal mismatch or a store failure.
+		sealed, err := a.store.GetConnectionArchive(ctx, ref.ConnectionUID)
+		if errors.Is(err, store.ErrArchiveSealMismatch) {
+			mismatches++
+
+			a.logger.ErrorContext(ctx, "archive deletion skipped: the connection row disagrees with its seal",
+				slog.String("connection", ref.ConnectionUID.String()), slog.Any("error", err))
+
+			continue
+		}
+
+		if err != nil {
+			if firstEr == nil {
+				firstEr = err
+			}
+
+			continue
+		}
+
+		ref.Key = sealed.Key
 
 		if err := a.deleteObject(ctx, ref.Key); err != nil {
 			a.logger.ErrorContext(ctx, "archive deletion failed",
@@ -416,14 +446,19 @@ func (a *Archiver) deleteDue(ctx context.Context, instance store.InstanceRetenti
 		done++
 	}
 
-	return done, len(due) >= MaxDeletesPerPass, firstEr
+	return done, mismatches, len(due) >= MaxDeletesPerPass, firstEr
 }
 
 // deleteObject deletes one object; an object already gone is a success. On a
 // file:// bucket it then removes the server= and date= directories when empty
 // (os.Remove refuses a directory that still has entries). A bucket has no
-// directories, so this only runs on file://.
+// directories, so this only runs on file://. A key outside the archive charset
+// or shape is refused before any bucket call.
 func (a *Archiver) deleteObject(ctx context.Context, key string) error {
+	if !ValidKey(key) {
+		return fmt.Errorf("%w: %q", ErrInvalidKey, key)
+	}
+
 	err := a.bucket.Delete(ctx, key)
 	if err != nil && gcerrors.Code(err) != gcerrors.NotFound {
 		return fmt.Errorf("delete archive object: %w", err)
@@ -435,15 +470,25 @@ func (a *Archiver) deleteObject(ctx context.Context, key string) error {
 }
 
 // removeEmptyDirs removes the server= and date= directories of a deleted key
-// when empty (os.Remove refuses a directory that still has entries).
+// when empty (os.Remove refuses a directory that still has entries). It never
+// touches a directory outside the archive directory, whatever the key.
 func (a *Archiver) removeEmptyDirs(key string) {
 	dir := a.fileDir()
 	if dir == "" {
 		return
 	}
 
+	root := filepath.Clean(dir)
+
 	for p := path.Dir(key); p != "." && p != "/" && p != "v1/rows" && p != "v1"; p = path.Dir(p) {
-		if os.Remove(filepath.Join(dir, filepath.FromSlash(p))) != nil {
+		target := filepath.Join(root, filepath.FromSlash(p))
+
+		rel, err := filepath.Rel(root, target)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return
+		}
+
+		if os.Remove(target) != nil {
 			return
 		}
 	}

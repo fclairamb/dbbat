@@ -64,6 +64,7 @@ import { toast } from "sonner";
 import { formatDateTimeLocal, formatDateTime } from "@/lib/date-utils";
 import { UsageMeter } from "@/components/shared/UsageMeter";
 import { formatBytes } from "@/lib/utils";
+import { isStartAnchoredPattern } from "@/lib/approval-patterns";
 
 // Helper to format control names for display
 function formatControlName(control: string): string {
@@ -574,6 +575,18 @@ function AssignGrantDialog({
                 <div className="text-muted-foreground">
                   Approval holds: {definition.approval_patterns?.length} pattern
                   {definition.approval_patterns?.length !== 1 ? "s" : ""}
+                </div>
+              )}
+              {(definition.approval_patterns ?? []).some(
+                isStartAnchoredPattern
+              ) && (
+                <div
+                  data-testid="assign-grant-anchored-pattern-warning"
+                  className="text-amber-600 dark:text-amber-400"
+                >
+                  Some approval patterns are anchored with ^ and only see the
+                  first statement of a batch, block or CTE: edit the definition
+                  to use word boundaries (\b).
                 </div>
               )}
             </div>

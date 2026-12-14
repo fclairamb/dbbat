@@ -63,6 +63,15 @@ type columnDesc struct {
 // `fixedWidth64` its 64-bit variant, which is a third layout rather than the
 // second one at wider offsets; see parseColumnDescribeWide64.
 func parseColumnDescribes(ttcPayload []byte, shape oerShape) []columnDesc {
+	cols, _ := parseColumnDescribesTo(ttcPayload, shape)
+
+	return cols
+}
+
+// parseColumnDescribesTo is parseColumnDescribes also returning the offset just
+// past the last column record (0 when the records do not parse): what the
+// server put behind the describe starts there.
+func parseColumnDescribesTo(ttcPayload []byte, shape oerShape) ([]columnDesc, int) {
 	// The 64-bit dialect has one layout, not two. The classic/modern retry below
 	// exists to tell apart two spellings of the record's *version-gated* trailing
 	// fields, and this dialect ends its record in a single measured span instead
@@ -80,12 +89,12 @@ func parseColumnDescribes(ttcPayload []byte, shape oerShape) []columnDesc {
 	// annotations block, and three further ints. Try the classic layout first
 	// (so thin clients never regress); if it misaligns — a record runs off the
 	// end or yields an unknown TTC type — retry with the modern layout.
-	if cols := parseColumnDescribesMode(ttcPayload, false, shape); cols != nil {
-		return cols
+	if cols, end := parseColumnDescribesMode(ttcPayload, false, shape); cols != nil {
+		return cols, end
 	}
 
-	if cols := parseColumnDescribesMode(ttcPayload, true, shape); cols != nil {
-		return cols
+	if cols, end := parseColumnDescribesMode(ttcPayload, true, shape); cols != nil {
+		return cols, end
 	}
 
 	// Last resort: python-oracledb thin against 23ai spells the scale of a
@@ -95,8 +104,8 @@ func parseColumnDescribes(ttcPayload []byte, shape oerShape) []columnDesc {
 	// of the max-length that follows and the record drifts. It is tried last,
 	// so no payload that parses under the compressed-int reading is ever
 	// re-read.
-	if cols := parseColumnDescribesScale(ttcPayload, false, shape, true); cols != nil {
-		return cols
+	if cols, end := parseColumnDescribesScale(ttcPayload, false, shape, true); cols != nil {
+		return cols, end
 	}
 
 	return parseColumnDescribesScale(ttcPayload, true, shape, true)
@@ -107,16 +116,18 @@ func parseColumnDescribes(ttcPayload []byte, shape oerShape) []columnDesc {
 // — so the caller falls back / retries — whenever the payload is not a describe,
 // the count is implausible, a record runs off the end, or a decoded type code is
 // not a known TNSType (a strong signal of a misaligned parse).
-func parseColumnDescribesMode(ttcPayload []byte, modern bool, shape oerShape) []columnDesc {
+func parseColumnDescribesMode(ttcPayload []byte, modern bool, shape oerShape) ([]columnDesc, int) {
 	return parseColumnDescribesScale(ttcPayload, modern, shape, false)
 }
 
 // parseColumnDescribesScale is parseColumnDescribesMode with the scale encoding
 // of NUMBER-family columns chosen: a compressed int, or one signed byte.
-func parseColumnDescribesScale(ttcPayload []byte, modern bool, shape oerShape, byteScale bool) []columnDesc {
+func parseColumnDescribesScale(
+	ttcPayload []byte, modern bool, shape oerShape, byteScale bool,
+) ([]columnDesc, int) {
 	count, start, ok := describeWireLayout(ttcPayload, shape)
 	if !ok || count <= 0 || count > 1000 {
-		return nil
+		return nil, 0
 	}
 
 	c := &dcursor{
@@ -128,13 +139,13 @@ func parseColumnDescribesScale(ttcPayload []byte, modern bool, shape oerShape, b
 	for range count {
 		name, typ := parseColumnDescribe(c, modern)
 		if c.err || !isKnownTNSType(typ) {
-			return nil
+			return nil, 0
 		}
 
 		cols = append(cols, columnDesc{Name: name, Type: typ, National: c.national})
 	}
 
-	return cols
+	return cols, c.pos
 }
 
 // describeWireLayout is describeColumnLayout for whichever encoding the session

@@ -993,11 +993,26 @@ func (s *session) resolveDatabase(connectPayload []byte) error {
 
 	s.logger = s.logger.With("service_name", s.serviceName)
 
+	// Only an Oracle row may be named here. run() dials the resolved row and
+	// relays the client's TNS bytes to it before any authentication, so a
+	// PostgreSQL, MySQL, MongoDB or SQL Server row named as the service would
+	// turn this listener into a pre-auth reachability probe and byte relay to
+	// that target. A row of another protocol reads as an unknown name and falls
+	// through to the service-name fallback, which itself filters on oracle.
+	//
+	// shared.ResolveTarget (with an oracle-only ProtocolAccepted) is not used:
+	// its rung 3 is scoped to the caller's grants, and the caller is not known
+	// yet — the user only arrives with AUTH Phase 1, after this relay starts.
 	db, err := s.store.GetServerByName(s.ctx, s.serviceName)
-	if err == nil {
+	if err == nil && db.Protocol == store.ProtocolOracle {
 		s.database = db
 
 		return nil
+	}
+
+	if err == nil {
+		s.logger.InfoContext(s.ctx, "refusing a non-Oracle server named on the Oracle listener",
+			slog.String("protocol", db.Protocol))
 	}
 
 	// Fallback: the connect string carries a raw upstream service name. That
@@ -2480,6 +2495,11 @@ func (s *session) interceptClientMessage(pkt *TNSPacket) (blocked bool) {
 	// oerSummary.CallNumber.
 	named := s.observeClientCallNumber(ttcPayload)
 
+	// A client message is the proof the reply before it has ended, so a held
+	// end of fetch was the end: the call completes here, on the same evidence
+	// enforceMidStreamLimits answers a held refusal on. See holdFetchEnd.
+	s.completeHeldFetch()
+
 	// The client's own define block is the only place the LOB reading of the
 	// rows about to arrive is stated, so it is read here, before the frame is
 	// forwarded and long before those rows come back. See learnLOBRowShape.
@@ -3245,6 +3265,9 @@ func (s *session) interceptUpstreamMessage(pkt *TNSPacket) {
 	s.trackerMu.Lock()
 	defer s.trackerMu.Unlock()
 
+	// More of a response after a held end of fetch: it was not the end.
+	s.resumeHeldFetch()
+
 	funcCode, err := parseTTCFunctionCode(pkt.Payload)
 	if err != nil {
 		return
@@ -3797,11 +3820,15 @@ func (s *session) handleContinuation(ttcPayload []byte) {
 
 	columns := s.tracker.pendingQuery.cursor.columns
 	numCols := len(columns)
+	shape := s.oerShapeSnapshot()
+	rowsEnd := noRowStream
 
 	if numCols > 0 {
-		rows := parseContinuationRows(
+		var rows [][]interface{}
+
+		rows, rowsEnd = parseContinuationRowsTo(
 			ttcPayload, numCols, s.tracker.pendingQuery.lastRow, rowColumnTypes(columns),
-			s.oerShapeSnapshot(), s.pendingLOBRowShape())
+			shape, s.pendingLOBRowShape())
 
 		for _, row := range rows {
 			s.captureRow(columns, row)
@@ -3818,10 +3845,9 @@ func (s *session) handleContinuation(ttcPayload []byte) {
 		}
 	}
 
-	// Check for ORA-01403 (no data found) which signals end of data
-	if findBytes(ttcPayload, []byte("ORA-01403")) >= 0 {
-		s.completeQuery(nil, nil)
-	}
+	// End of data is the ORA-01403 status object behind the rows, never the
+	// text alone: a row value can carry it (readFetchEnd).
+	s.endFetch(readFetchEnd(shape, ttcPayload, rowsEnd))
 }
 
 // rowStreamActive reports whether the session is in the middle of streaming a

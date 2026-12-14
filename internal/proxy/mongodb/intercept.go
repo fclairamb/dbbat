@@ -137,11 +137,11 @@ func (s *Session) handleClientOpMsg(m *message) error {
 		s.logger.InfoContext(s.ctx, "killOperations released an approval hold")
 	}
 
-	sqlText := buildSQLText(cmd, body)
+	sqlText, matchText := s.commandTexts(cmd, body, parsed.documentSequences())
 
 	// Approval hold — after the static validators, before the command is
 	// forwarded upstream.
-	approvalUID, herr := s.holdIfNeeded(sqlText)
+	approvalUID, herr := s.holdIfNeeded(matchText, sqlText)
 	if herr != nil {
 		return s.rejectHeldCommand(m, cmd, body, moreToCome, approvalUID, herr)
 	}
@@ -394,13 +394,30 @@ func (s *Session) pendingCommand(responseTo int32) string {
 	return ""
 }
 
-// holdIfNeeded runs the approval gate for one MongoDB command.
-func (s *Session) holdIfNeeded(sqlText string) (uuid.UUID, error) {
+// commandTexts returns the text a command is recorded as (at most
+// maxSQLTextLen) and the text approval patterns match: the full rendering,
+// document sequences included, so neither padding past 8 KB nor a value carried
+// only in a kind-1 sequence slips a command past its hold. The full rendering
+// is built only when the gate is active; otherwise matchText is empty.
+func (s *Session) commandTexts(cmd string, body bson.Raw, sequences []opMsgSection) (string, string) {
+	if !s.approvalGate.Active() {
+		return buildSQLText(cmd, body, sequences...), ""
+	}
+
+	full := renderCommand(cmd, body, sequences)
+
+	return shared.TruncateOnRune(full, maxSQLTextLen), full
+}
+
+// holdIfNeeded runs the approval gate for one MongoDB command. matchText is
+// what the patterns are tested against (the untruncated command); sqlText is
+// what the hold records (the truncated one).
+func (s *Session) holdIfNeeded(matchText, sqlText string) (uuid.UUID, error) {
 	if !s.approvalGate.Active() {
 		return uuid.Nil, nil
 	}
 
-	pattern, matched := s.approvalGate.Match(sqlText)
+	pattern, matched := s.approvalGate.Match(matchText)
 	if !matched {
 		return uuid.Nil, nil
 	}

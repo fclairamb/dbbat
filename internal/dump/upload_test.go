@@ -18,9 +18,16 @@ import (
 // recorder is an in-memory Recorder. It doubles as the assertion surface for
 // "the key was stored before the local copy was dropped".
 type recorder struct {
-	mu   sync.Mutex
-	keys map[uuid.UUID]string
-	fail error
+	mu        sync.Mutex
+	keys      map[uuid.UUID]string
+	fail      error
+	clearFail error
+	clears    int
+
+	// onSet runs after a key is stored (or refused), outside the lock: it is where a test
+	// places a delete that lands between recording the key and the uploader
+	// removing the spool file.
+	onSet func(uid uuid.UUID)
 }
 
 func newRecorder() *recorder {
@@ -29,15 +36,41 @@ func newRecorder() *recorder {
 
 func (r *recorder) SetConnectionDumpKey(_ context.Context, uid uuid.UUID, key string) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
-	if r.fail != nil {
-		return r.fail
+	fail, onSet := r.fail, r.onSet
+	if fail == nil {
+		r.keys[uid] = key
 	}
 
-	r.keys[uid] = key
+	r.mu.Unlock()
+
+	if onSet != nil {
+		onSet(uid)
+	}
+
+	return fail
+}
+
+func (r *recorder) ClearConnectionDumpKey(_ context.Context, uid uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.clears++
+
+	if r.clearFail != nil {
+		return r.clearFail
+	}
+
+	delete(r.keys, uid)
 
 	return nil
+}
+
+func (r *recorder) clearCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.clears
 }
 
 func (r *recorder) key(uid uuid.UUID) string {

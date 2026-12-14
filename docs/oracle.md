@@ -496,7 +496,7 @@ statement gate in `session.go`) reach it, so one function covers all of them.
 | …followed by `USING …` (bind values, not statement text) | same |
 | an all-literal concatenation — `EXECUTE IMMEDIATE 'DELETE ' \|\| 'FROM t'` | operands folded, then the joined text is checked |
 | `DBMS_SQL.PARSE(c, '<literal>', …)`, positional or `statement => …`, `SYS.`-qualified | same |
-| `EXECUTE IMMEDIATE v_stmt`, `'DELETE FROM ' \|\| v_tab`, `DBMS_SQL.PARSE(c, v_stmt, …)` | **refused under `read_only`/`block_ddl` only** (`shared.ErrDynamicSQLOpaque`) — see below |
+| `EXECUTE IMMEDIATE v_stmt`, `'DELETE FROM ' \|\| v_tab`, `DBMS_SQL.PARSE(c, v_stmt, …)` | **refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only** (`shared.ErrDynamicSQLOpaque`) — see below |
 | dynamic SQL nested inside dynamic SQL, an unterminated literal, a `DBMS_SQL.PARSE` whose statement argument cannot be located | **refused** whatever the grant says (`shared.ErrDynamicSQLNotCheckable`) |
 | a **stored procedure or function body** that builds SQL | out of scope: dbbat sees the call, never the body |
 
@@ -512,7 +512,7 @@ so reached inside the literal by accident of matching style rather than by desig
 It stays blocked, and is now blocked by design as well: the payload is extracted
 and the whole Oracle validator runs over it as a statement of its own.
 
-#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` only
+#### A payload dbbat cannot read: refused under `read_only`/`block_ddl` (or `block_opaque_dynamic_sql`) only
 
 `EXECUTE IMMEDIATE v_stmt` is assembled by PL/SQL from values dbbat never sees, so
 nothing about what it runs is statically decidable. dbbat **refuses** it when the
@@ -537,6 +537,26 @@ statement to another server entirely and is **out of scope and unenforced**.
 Oracle's equivalent is a database link, and `CREATE DATABASE LINK` is already in
 `oracleBlockedPatterns`; a link that already exists is the same limitation —
 dbbat proxies one server row and cannot vouch for what another server runs.
+
+#### The always-blocked list and SQL built at run time
+
+The always-blocked list (`oracleBlockedPatterns`: `ALTER SYSTEM`, `SET CONTAINER`, `CREATE DATABASE LINK`…) applies to every statement dbbat can read,
+including literal dynamic SQL (`BEGIN EXECUTE IMMEDIATE 'ALTER SYSTEM …'; END;`): the payload is extracted and checked
+under every grant, full write included. It does **not** reach dynamic SQL built at
+run time (`EXECUTE IMMEDIATE v_stmt`, `DBMS_SQL.PARSE(c, v_stmt, …)`) under a grant without `read_only` or `block_ddl`: dbbat cannot
+tell what such a statement runs, and scanning the batch's literals for the
+keyword would not help, since the text can be assembled from `CHAR()`,
+`REVERSE()` or a column. The batch text is still recorded in `queries`.
+
+Two ways to close it:
+
+- **The upstream privilege is the real boundary.** Do not give the login dbbat
+  connects with the privilege the list exists to deny.
+- **`block_opaque_dynamic_sql`**, a grant definition control, refuses every
+  opaque form (`shared.ErrDynamicSQLOpaque`) whatever the other controls, which
+  makes the list absolute. It is off by default and changes nothing else about
+  the grant: it refuses ordinary application code that builds SQL at run time,
+  so turn it on only where that trade is wanted.
 
 #### Static PL/SQL and procedure calls under `read_only`
 
@@ -1841,10 +1861,78 @@ For large result sets, additional rows arrive in separate Data packets with func
 [func=0x06] [header ~13 bytes]
 [row data: same length-prefixed format]
 [0x07 separators between rows]
-[0x08 footer or ORA-01403 end marker]
+[0x08 footer, or the status object that ends the call]
 ```
 
-The `ORA-01403: no data found` string appears in the **last** continuation packet and signals end of the result set. This is not an error — it's Oracle's normal end-of-data indicator.
+The **last** packet of a fetch closes on the server's end-of-fetch status: a
+summary object (func `0x04`) reporting ORA-01403, followed by its
+`ORA-01403: no data found` diagnostic, which is the last thing in the payload.
+This is not an error — it's Oracle's normal end-of-data indicator.
+
+dbbat reads it off that object, never off the text alone (`readFetchEnd`). It
+used to search the whole payload for `ORA-01403`, and row values sit in that
+same payload: `SELECT 'ORA-01403' FROM dual`, or a stored row carrying the
+text, completed the caller's own query while the server was still streaming —
+the statement clock stopped, row capture stopped without `results_truncated`,
+and the mid-stream limit check was skipped for the rest of the fetch. Now:
+
+- the object must decode in the session's encoding (compressed for the thin
+  clients, fixed-width for OCI), report 1403 and pass the cursor/sequence
+  bounds of `plausibleStatusOER`, and its diagnostic must close the payload
+  (a row value is always followed by the server's own trailer);
+- it **completes** the call when it also sits at or after where the row stream
+  stopped, on a stream that stopped on the protocol's own boundary — no byte
+  read as a row value can be part of it;
+- a packet in which no row stream is located proves nothing: a continuation
+  that starts inside a long value (a small SDU cuts a 4000-byte value, so the
+  packet opens on the value's bytes), a continuation whose columns are not
+  known (REF CURSOR and cursor-learning fetches), a QueryResult whose rows sit
+  behind a ROW_HEADER dbbat cannot read. Its end is at most held. The one
+  exception is a query that returned no row: a QueryResult whose describe
+  records parse and carry no ROW_HEADER for their column count completes there,
+  held unless the status object sits immediately behind the describe — exactly
+  where the describe's trailer (and, if present, one return-parameters message)
+  ends — and reports zero rows fetched. A status object anywhere further on may
+  be inside row values behind a ROW_HEADER dbbat did not read, so it is held;
+- otherwise (a LOB or LONG fetch whose rows dbbat cannot walk, a row the
+  packet boundary cut, no row stream at all) the end is **held**
+  (`holdFetchEnd`): the call stays pending and completes at the client's next
+  message with its duration measured to that packet, and any further upstream
+  packet before then undoes the hold and re-arms the clock from the
+  statement's start.
+
+While an end is held, the statement clock is **suspended, for ten minutes at
+most** (`maxFetchEndHold`, `heldClockStart`). Neither of the two simple choices
+is safe:
+
+- leaving the clock running would let the watchdog end every idle session
+  whose last fetch was held: a client, or a pool parking its connection, sends
+  nothing more once it has its rows, and only its next message completes the
+  call;
+- stopping it would let a forged held end hide a server stall indefinitely:
+  the response is still being produced, and the clock would only resume at its
+  next packet.
+
+So the watchdog cannot fire inside the hold, and once the hold has run out it
+fires exactly when counting from the statement's own start would. A forged end
+buys at most ten minutes of server work past the statement limit, once per
+statement (the next packet of the response re-arms the clock from the start,
+and the watchdog then ends the session). In exchange, a connection left idle
+for more than ten minutes right after a held fetch, on a grant with a
+statement limit, is ended by the watchdog as an overrun; the pool sees a dead
+connection on its next use. A client that sends anything — its next call, a
+ping, a cursor close — inside the ten minutes completes the call and is not
+affected.
+
+Measured on the corpus (`TestDumpReplay_EndOfFetchIsReadFromTheStatusObject`):
+every QueryResult and continuation packet the text search ended a call on
+still ends it at the same packet, 226 proven and 28 held, and every recording
+captures the same rows per call as before
+(`TestDumpReplay_EndOfFetchKeepsTheCapturedRows`). dbbat still reads each
+upstream TNS packet on its own and does not reassemble a response split across
+packets, so a packet that *starts* inside a row value remains readable as
+whatever its first byte says for row capture; for the end of fetch, such a
+packet only ever holds the call.
 
 #### Row data format
 
@@ -2400,7 +2488,8 @@ either driver's error handling.
 **The fix is to wait for a boundary the client vouches for.** There is no
 predicate to be had on the response leg: `parseContinuationRows` is a
 best-effort scanner, `handleContinuation` recognises the end of a batch only by
-finding the *text* `ORA-01403`, and `handleResponse` needs `rowStreamActive()`
+the ORA-01403 status object closing a packet (and only *holds* the call when it
+cannot walk the rows to it), and `handleResponse` needs `rowStreamActive()`
 precisely because a leading byte is not a reliable message type mid-stream. A
 boundary inferred from those would be wrong exactly where it matters. But the
 client announces one for free: **a client that sends its next TTC op has, by

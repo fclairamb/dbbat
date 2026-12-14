@@ -231,6 +231,11 @@ type pendingOracleQuery struct {
 	// the locator, which is what the server sends when the client asked for
 	// nothing — see execDefineLOBShape.
 	lobShape lobRowShape
+
+	// heldEnd is when the fetch's end was read but not proven (holdFetchEnd);
+	// zero otherwise. While set, the statement clock is suspended, for at most
+	// maxFetchEndHold (heldClockStart).
+	heldEnd time.Time
 }
 
 // newOracleQueryTracker creates a new query tracker.
@@ -1087,7 +1092,8 @@ func (s *session) handleJDBCExec(ttcPayload []byte) error {
 // handleQueryResultV2 processes a v315+ QueryResult (func=0x10) response.
 // Extracts column names and row values, stores them as query results.
 // For large result sets, rows arrive across multiple response packets.
-// We accumulate rows until we see ORA-01403 (no data found) which signals end of data.
+// We accumulate rows until the payload ends on the ORA-01403 (no data found)
+// status object, which signals end of data (see fetchReportsNoData).
 //
 // Callers hold trackerMu (see interceptUpstreamMessage).
 func (s *session) handleQueryResultV2(ttcPayload []byte) {
@@ -1132,10 +1138,76 @@ func (s *session) handleQueryResultV2(ttcPayload []byte) {
 		}
 	}
 
-	// Only complete the query when we see the end-of-data marker (ORA-01403)
-	if result.NoData {
+	// Only complete the query on the end-of-data status object (ORA-01403):
+	// result.NoData when it is proven, held when it is not.
+	s.endFetch(result.End)
+}
+
+// endFetch acts on what a fetch packet said about the end of its fetch
+// (readFetchEnd): a proven end completes the call, an unproven one holds it.
+//
+// Callers hold trackerMu (see interceptUpstreamMessage).
+func (s *session) endFetch(end fetchEnd) {
+	switch end {
+	case fetchEndProven:
+		s.completeQuery(nil, nil)
+	case fetchEndUnproven:
+		s.holdFetchEnd()
+	case fetchEndNone:
+	}
+}
+
+// holdFetchEnd records an end of fetch dbbat read but could not prove: the
+// payload closed on the ORA-01403 status, and the rows ahead of it were not
+// walked to it — a LOB or LONG fetch whose framing is not read, or a row value
+// the packet boundary cut.
+//
+// The call stays pending, so row capture and the mid-stream limit checks still
+// see whatever follows, and it completes at the client's next message
+// (completeHeldFetch), its duration measured to this packet. The statement
+// clock is suspended, for at most maxFetchEndHold (heldClockStart): leaving it
+// running would let the watchdog end an idle session after every such fetch,
+// stopping it would let a forged end hide a server stall indefinitely. Any
+// later upstream packet before the client's next call means the response had
+// not ended, and resumeHeldFetch re-arms the clock from the statement's own
+// start, so a forged end only suspends the clock between two packets of one
+// response, and never for longer than maxFetchEndHold.
+//
+// Callers hold trackerMu (see interceptUpstreamMessage).
+func (s *session) holdFetchEnd() {
+	pending := s.tracker.pendingQuery
+	if pending == nil || pending.cursor == nil {
+		return
+	}
+
+	pending.heldEnd = time.Now()
+	s.refreshStatementClock()
+}
+
+// completeHeldFetch completes a call whose end of fetch was held, once the
+// client sends its next message. Takes trackerMu.
+func (s *session) completeHeldFetch() {
+	s.trackerMu.Lock()
+	defer s.trackerMu.Unlock()
+
+	if pending := s.tracker.pendingQuery; pending != nil && !pending.heldEnd.IsZero() {
 		s.completeQuery(nil, nil)
 	}
+}
+
+// resumeHeldFetch undoes holdFetchEnd when the upstream sends more of the
+// response: what looked like its end was not. Called for every upstream packet,
+// ahead of the handlers, which may hold the call again.
+//
+// Callers hold trackerMu (see interceptUpstreamMessage).
+func (s *session) resumeHeldFetch() {
+	pending := s.tracker.pendingQuery
+	if pending == nil || pending.heldEnd.IsZero() {
+		return
+	}
+
+	pending.heldEnd = time.Time{}
+	s.refreshStatementClock()
 }
 
 // handleOCLOSE cleans up cursor tracking when a cursor is closed. Takes
@@ -1434,7 +1506,12 @@ func (s *session) completeQuery(rowsAffected *int64, queryError *string) {
 	bytesTransferred := total - s.lastBytesSnapshot
 	s.lastBytesSnapshot = total
 
-	duration := float64(time.Since(pending.startTime).Milliseconds())
+	ended := time.Now()
+	if !pending.heldEnd.IsZero() {
+		ended = pending.heldEnd
+	}
+
+	duration := float64(ended.Sub(pending.startTime).Milliseconds())
 
 	// Use captured row count as rows_affected if not provided by the caller.
 	if rowsAffected == nil && pending.rowNumber > 0 {
@@ -1686,7 +1763,9 @@ func (s *session) heldQuery() uuid.UUID {
 }
 
 // refreshStatementClock points the session's statement clock at the call
-// currently executing upstream, or clears it when none is.
+// currently executing upstream, or clears it when none is. A call whose end of
+// fetch is held (holdFetchEnd) is timed with the hold taken out, for at most
+// maxFetchEndHold (heldClockStart).
 //
 // Recomputed from the tracker rather than incremented and decremented: TTC is
 // request/response on one connection, so there is exactly one pending call at a
@@ -1701,5 +1780,43 @@ func (s *session) refreshStatementClock() {
 		return
 	}
 
-	s.statementClock.Rearm(s.tracker.pendingQuery.startTime)
+	pending := s.tracker.pendingQuery
+	s.statementClock.Rearm(heldClockStart(pending.startTime, pending.heldEnd, s.statementLimit))
+}
+
+// maxFetchEndHold bounds how long a held end of fetch (holdFetchEnd) suspends
+// the statement clock. Past it, the clock counts from the statement's own start
+// again, as if the hold had never been.
+//
+// It is the trade-off between the two readings of a held end. A genuine one
+// leaves the server idle and the client free to sit on its connection: a pool
+// that parks it after a LOB, LONG or REF CURSOR fetch sends nothing until it
+// reuses it, and that next message is what completes the call. A forged one
+// leaves the server streaming, and the clock must catch a stall there. Ten
+// minutes covers a pool's reuse of a connection in practice, and bounds what a
+// forged end buys: the server's work past the limit is at most this, once per
+// statement, since the next packet of the response re-arms the clock from the
+// statement's start (resumeHeldFetch). See docs/oracle.md.
+const maxFetchEndHold = 10 * time.Minute
+
+// heldClockStart is the instant the statement clock counts from for a call
+// started at start whose end of fetch was held at heldEnd (zero when none is),
+// under a statement limit of limit.
+//
+// The watchdog fires once now - since exceeds limit (plus its grace). Counting
+// from max(start, heldEnd + maxFetchEndHold - limit) makes it fire at
+// max(start + limit, heldEnd + maxFetchEndHold): never inside the hold, and,
+// once the hold has run out, exactly when counting from the statement's own
+// start would. With no limit there is nothing to enforce, and the clock simply
+// counts from the start.
+func heldClockStart(start, heldEnd time.Time, limit time.Duration) time.Time {
+	if heldEnd.IsZero() || limit <= 0 {
+		return start
+	}
+
+	if resumed := heldEnd.Add(maxFetchEndHold - limit); resumed.After(start) {
+		return resumed
+	}
+
+	return start
 }

@@ -59,7 +59,7 @@ Any of these upstreams can be reached directly or through an **SSH bastion** —
 - **Server Configuration**: Store target server connections with AES-256-GCM encrypted credentials; `protocol` field per server (`postgresql`, `oracle`, `mysql`, `mariadb`, `mongodb`, `mssql`, `ssh`)
 - **SSH Tunnels**: Route upstream connections for any protocol through an SSH bastion (`via_uid`), with host-key TOFU pinning and a shared pooled dialer
 - **Connection & Query Tracking**: Logs every connection, every query (SQL text, parameters, duration, rows affected, errors), and optionally captures result rows (`query_rows` table) up to configurable size limits
-- **Access Control**: Time-windowed grants (`starts_at` / `expires_at`), independent controls (`read_only`, `block_copy`, `block_ddl`), and optional quotas (`max_query_counts`, `max_bytes_transferred`)
+- **Access Control**: Time-windowed grants (`starts_at` / `expires_at`), independent controls (`read_only`, `block_copy`, `block_ddl`, `block_opaque_dynamic_sql`), and optional quotas (`max_query_counts`, `max_bytes_transferred`)
 - **Grant Requests & Auto-Approval**: Users request access against grant definitions; definitions flagged `auto_approve` skip admin review and materialize the grant instantly, with a required justification and a dedicated audit trail
 - **Live Enforcement**: Limits are enforced mid-stream (not just between commands), and revoking a grant blocks further queries and disconnects sessions already in flight
 - **Upstream Identity**: The dbbat username is encoded into the upstream connection metadata (`application_name` / `program_name` / `AUTH_PROGRAM_NM`), so target-side monitoring attributes queries to the real person
@@ -187,7 +187,7 @@ curl -X POST http://localhost:4200/api/v1/grants \
   }'
 ```
 
-`controls` accepts any combination of `read_only`, `block_copy`, `block_ddl`. An empty array means full write access.
+`controls` accepts any combination of `read_only`, `block_copy`, `block_ddl`, `block_opaque_dynamic_sql` (refuses SQL built at run time, such as `EXEC(@v)`, that dbbat cannot read; opt-in). An empty array means full write access.
 
 ### 5. Connect via Proxy
 

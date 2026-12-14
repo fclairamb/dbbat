@@ -1819,7 +1819,10 @@ type QueryResultV2 struct {
 	// ColumnNational is true per column whose describe says csfrm 2.
 	ColumnNational []bool
 	Rows           [][]string
-	NoData         bool // true if ORA-01403 (normal end-of-data)
+	NoData         bool // true if the payload ends on the ORA-01403 status behind the rows (normal end-of-data)
+	// End is what the payload says about the end of its fetch (readFetchEnd);
+	// NoData is its proven half.
+	End fetchEnd
 }
 
 // decodeQueryResultV2 extracts column names and row values from a v315+
@@ -1830,18 +1833,14 @@ type QueryResultV2 struct {
 //  1. Scan for column names: length-prefixed uppercase ASCII strings
 //     in the first half of the payload (column definition area)
 //  2. Scan for row values: length-prefixed data after the column area
-//  3. Detect ORA-01403 as end-of-data (not an error)
+//  3. Detect end-of-data (not an error) from the ORA-01403 status object
+//     behind the rows
 func decodeQueryResultV2(ttcPayload []byte, shape oerShape, lob lobRowShape) *QueryResultV2 {
 	if len(ttcPayload) < 20 {
 		return nil
 	}
 
 	result := &QueryResultV2{}
-
-	// Check for ORA-01403 (no data found) — this is a normal end-of-data marker
-	if idx := findBytes(ttcPayload, []byte("ORA-01403")); idx >= 0 {
-		result.NoData = true
-	}
 
 	// Phase 1: Column names. Prefer the describe column-definition records, which
 	// give the real names (including single-char and unnamed-expression columns
@@ -1864,7 +1863,10 @@ func decodeQueryResultV2(ttcPayload []byte, shape oerShape, lob lobRowShape) *Qu
 	// travel inside the stream.
 	var rowTypes []int
 
-	if descs := parseColumnDescribes(ttcPayload, shape); descs != nil {
+	describeEnd := 0
+
+	if descs, end := parseColumnDescribesTo(ttcPayload, shape); descs != nil {
+		describeEnd = end
 		result.Columns = describeColumnNames(descs)
 		result.ColumnTypes = describeColumnTypes(descs)
 		for i, d := range descs {
@@ -1881,15 +1883,24 @@ func decodeQueryResultV2(ttcPayload []byte, shape oerShape, lob lobRowShape) *Qu
 		result.Columns = scanAndPadColumnNames(ttcPayload)
 	}
 
-	if len(result.Columns) == 0 {
-		return result
+	rowsEnd := noRowStream
+
+	if len(result.Columns) > 0 {
+		// Phase 2: Find row values
+		// Row values appear after the column definitions. We look for a marker
+		// pattern that separates column defs from row data.
+		// The row data area starts roughly after the column definitions.
+		result.Rows, rowsEnd = scanRowValuesTo(ttcPayload, len(result.Columns), rowTypes, shape, lob)
+
+		if describeEnd > 0 && rowDataStart(ttcPayload, len(result.Columns), shape) < 0 {
+			rowsEnd = noRowsBehindDescribe(ttcPayload, describeEnd, shape)
+		}
 	}
 
-	// Phase 2: Find row values
-	// Row values appear after the column definitions. We look for a marker
-	// pattern that separates column defs from row data.
-	// The row data area starts roughly after the column definitions.
-	result.Rows = scanRowValues(ttcPayload, len(result.Columns), rowTypes, shape, lob)
+	// Phase 3: end of data, read off the status object behind the rows — never
+	// off the text alone, which a row value can carry (readFetchEnd).
+	result.End = readFetchEnd(shape, ttcPayload, rowsEnd)
+	result.NoData = result.End == fetchEndProven
 
 	return result
 }
@@ -2036,8 +2047,8 @@ func skipColumnMetadata(data []byte) int {
 // scanRowValues extracts row values from a QRESULT (func=0x10) payload. The row
 // area uses the same compressed encoding as continuation packets — length-
 // prefixed values for each active column, 0x07 / 0x15 descriptors between rows,
-// terminated by the 0x08 footer or an ORA-01403 marker — so it delegates to the
-// shared parseRowStream. The first QRESULT row carries every column.
+// terminated by the 0x08 footer or the status object behind the last row — so it
+// delegates to the shared parseRowStream. The first QRESULT row carries every column.
 //
 // The values themselves are encoding-independent — a one-byte length then that
 // many raw bytes, in all three dialects — but the ROW_HEADER object that
@@ -2045,12 +2056,22 @@ func skipColumnMetadata(data []byte) int {
 // anything sniffed from the payload) decides how the stream is found. See
 // rowDataStart.
 func scanRowValues(data []byte, numCols int, colTypes []int, shape oerShape, lob lobRowShape) [][]string {
+	rows, _ := scanRowValuesTo(data, numCols, colTypes, shape, lob)
+
+	return rows
+}
+
+// scanRowValuesTo is scanRowValues reporting where the row stream stopped
+// (noRowStream when none was located).
+func scanRowValuesTo(
+	data []byte, numCols int, colTypes []int, shape oerShape, lob lobRowShape,
+) ([][]string, rowStreamEnd) {
 	rowStart := rowDataStart(data, numCols, shape)
 	if rowStart < 0 || numCols == 0 {
-		return nil
+		return nil, noRowStream
 	}
 
-	rows := parseRowStream(data, rowStart, numCols, allColumns(numCols), nil, colTypes, shape, lob)
+	rows, end := parseRowStreamTo(data, rowStart, numCols, allColumns(numCols), nil, colTypes, shape, lob)
 
 	out := make([][]string, len(rows))
 	for i, row := range rows {
@@ -2064,7 +2085,7 @@ func scanRowValues(data []byte, numCols int, colTypes []int, shape oerShape, lob
 		out[i] = strRow
 	}
 
-	return out
+	return out, end
 }
 
 // ttcMsgRowHeader is go-ora's `case 6`: the object a fetch sends ahead of its
@@ -2775,8 +2796,18 @@ const continuationDescriptorMarker = 0x15
 func parseContinuationRows(
 	payload []byte, numCols int, prevRow []string, colTypes []int, shape oerShape, lob lobRowShape,
 ) [][]interface{} {
+	rows, _ := parseContinuationRowsTo(payload, numCols, prevRow, colTypes, shape, lob)
+
+	return rows
+}
+
+// parseContinuationRowsTo is parseContinuationRows reporting where the row
+// stream stopped (noRowStream when none was located).
+func parseContinuationRowsTo(
+	payload []byte, numCols int, prevRow []string, colTypes []int, shape oerShape, lob lobRowShape,
+) ([][]interface{}, rowStreamEnd) {
 	if numCols == 0 || len(payload) < 15 {
-		return nil
+		return nil, noRowStream
 	}
 
 	// A packet that *opens* with a ROW_HEADER is not a continuation of a stream
@@ -2789,7 +2820,7 @@ func parseContinuationRows(
 	// searches (the 64-bit header alone is 50 bytes), which is why such a fetch
 	// used to be read as carrying nothing.
 	if start := fetchRowDataStart(payload, numCols, shape); start >= 0 {
-		return parseRowStream(payload, start, numCols, allColumns(numCols), nil, colTypes, shape, lob)
+		return parseRowStreamTo(payload, start, numCols, allColumns(numCols), nil, colTypes, shape, lob)
 	}
 
 	// A thin continuation opens with the ROW_HEADER too, with the bit vector of
@@ -2804,7 +2835,7 @@ func parseContinuationRows(
 				copy(prev, prevRow)
 			}
 
-			return parseRowStream(payload, start, numCols, active, prev, colTypes, shape, lob)
+			return parseRowStreamTo(payload, start, numCols, active, prev, colTypes, shape, lob)
 		}
 	}
 
@@ -2818,7 +2849,7 @@ func parseContinuationRows(
 	}
 
 	if headerEnd < 0 {
-		return nil
+		return nil, noRowStream
 	}
 
 	// Parse header bitmask to determine which columns are sent in the first row.
@@ -2837,7 +2868,7 @@ func parseContinuationRows(
 		copy(prev, prevRow)
 	}
 
-	return parseRowStream(payload, headerEnd+1, numCols, activeCols, prev, colTypes, shape, lob)
+	return parseRowStreamTo(payload, headerEnd+1, numCols, activeCols, prev, colTypes, shape, lob)
 }
 
 // decodeRowValue decodes a single captured column value by its TTC type. NUMBER
@@ -3871,7 +3902,8 @@ func rowEndsAtSummaryObject(shape oerShape, payload []byte, offset int) bool {
 // its active columns; columns absent from a row keep their previous value. Rows
 // are separated by either a bare 0x07 (all columns active next) or a compression
 // descriptor 0x15 [flag] [count] [bitmask] 0x07 (bitmask = active columns next).
-// The stream ends at the 0x08 footer, an ORA-01403 marker, or malformed bytes.
+// The stream ends at the 0x08 footer, at any byte that is not a row separator,
+// or at a row that does not decode.
 //
 // activeCols are the columns carried in the FIRST row; prev seeds the carried-
 // over values (nil for a fresh QueryResult, the prior packet's last row for a
@@ -3882,8 +3914,198 @@ func parseRowStream(
 	payload []byte, offset, numCols int, activeCols []int, prev []string, colTypes []int, shape oerShape,
 	lob lobRowShape,
 ) [][]interface{} {
+	rows, _ := parseRowStreamTo(payload, offset, numCols, activeCols, prev, colTypes, shape, lob)
+
+	return rows
+}
+
+// rowStreamEnd says where a row stream stopped and how.
+//
+// It is what lets a caller look for the end-of-fetch status object *behind* the
+// rows rather than anywhere in the packet: every byte before offset was read as
+// row values, and row values are what a grant holder chooses. clean is false
+// when the stream stopped on a row that did not decode — a value cut by the
+// packet boundary, a framing the walk could not follow — because then the bytes
+// from offset on are the rest of a row, not whatever follows the rows.
+type rowStreamEnd struct {
+	offset int
+	clean  bool
+
+	// empty is set by noRowsBehindDescribe only: the payload is a describe
+	// that carries no row at all, so the end-of-fetch status object behind it
+	// must also report that no row was fetched.
+	empty bool
+}
+
+// noRowStream is the rowStreamEnd of a payload in which no row stream was
+// located. It is never clean: nothing says where row values stop — a
+// continuation that starts inside a long value is row bytes from its first
+// byte — so a status object found there can at most be held (readFetchEnd).
+var noRowStream = rowStreamEnd{offset: 0, clean: false}
+
+// noRowsBehindDescribe is the rowStreamEnd of a QueryResult whose describe
+// records parsed, ending at describeEnd, and in which no ROW_HEADER for its
+// column count was found: a query that returned no row, whose ORA-01403 follows
+// the describe straight away.
+//
+// It names the one offset that status object may start at, walked rather than
+// searched for: the describe's trailer (describeTrailerEnd), then at most one
+// return-parameters message (returnParametersEnd). That exactness is the point.
+// rowDataStart can miss a real ROW_HEADER — a shape it does not read — and the
+// row values behind it are what a grant holder chooses; were the object allowed
+// anywhere behind the describe, a value ending in a forged status object would
+// end the call. A ROW_HEADER opens with 0x06, so a server that sends rows puts
+// that byte, never a status object's 0x04, at the walked offset. The object
+// must also report that no row was fetched (empty), as the server's own
+// immediate end does.
+//
+// Measured on the corpus (dbeaver_full_session.pcapng): the trailer is 19
+// bytes and a 17-byte return-parameters message sits between it and the object.
+// A dialect whose trailer is not walked (the fixed-width ones), or a trailer
+// that does not walk, gives noRowStream: the end is held, never proven.
+func noRowsBehindDescribe(payload []byte, describeEnd int, shape oerShape) rowStreamEnd {
+	at := describeTrailerEnd(payload, describeEnd, shape)
+	if at < 0 {
+		return noRowStream
+	}
+
+	if end := returnParametersEnd(payload, at); end >= 0 {
+		at = end
+	}
+
+	return rowStreamEnd{offset: at, clean: true, empty: true}
+}
+
+// describeTrailerFixedInts is how many compressed integers of the describe
+// trailer stand between its current date and its query-cache key: dcbflag,
+// dcbmdbz, dcbmnpr and dcbmxpr (python-oracledb's _process_describe_info).
+const describeTrailerFixedInts = 4
+
+// describeTrailerDateLen is the length of the current date a describe trailer
+// carries, when it carries one: an Oracle DATE.
+const describeTrailerDateLen = 7
+
+// describeTrailerMaxIntLen is the widest a trailer integer may be: they are
+// ub4s.
+const describeTrailerMaxIntLen = 4
+
+// describeTrailerEnd walks the fields a thin describe carries behind its last
+// column record — a length then the current date, four integers, and the
+// length of a query-cache key — and returns the offset just past them, or -1
+// when they do not walk. It is pinned to what the corpus carries, so that a
+// walk started off by a byte cannot run far: the date is absent or seven bytes,
+// each integer is a ub4, and the query-cache key is empty. The fixed-width
+// dialects are not walked (-1): no recording ends one of their describes with
+// no rows, so their layout is not pinned.
+func describeTrailerEnd(payload []byte, at int, shape oerShape) int {
+	if shape.fixedWidth || at <= 0 || at >= len(payload) {
+		return -1
+	}
+
+	dateLen, n := readCompressedInt(payload[at:])
+	if n == 0 || dateLen != 0 && dateLen != describeTrailerDateLen {
+		return -1
+	}
+
+	pos := at + n
+	if dateLen > 0 {
+		if pos >= len(payload) || int(payload[pos]) != dateLen {
+			return -1
+		}
+
+		pos += 1 + dateLen
+	}
+
+	for range describeTrailerFixedInts {
+		if pos >= len(payload) || int(payload[pos]) > describeTrailerMaxIntLen {
+			return -1
+		}
+
+		_, n = readCompressedInt(payload[pos:])
+		if n == 0 {
+			return -1
+		}
+
+		pos += n
+	}
+
+	if pos >= len(payload) || payload[pos] != 0 {
+		return -1
+	}
+
+	return pos + 1
+}
+
+// ttcMsgReturnParameters is the TTC message a server may put between a
+// describe's trailer and the status object that ends the call.
+const ttcMsgReturnParameters = 0x08
+
+// returnParametersEnd walks a return-parameters message at payload[at]
+// (python-oracledb's _process_return_parameters): a count then that many
+// integers, a length then that many bytes, a key/value pair count — which must
+// be zero, since no recording carries a pair — and a length then that many
+// registration bytes. It returns the offset past it, or -1.
+func returnParametersEnd(payload []byte, at int) int {
+	if at >= len(payload) || payload[at] != ttcMsgReturnParameters {
+		return -1
+	}
+
+	pos := at + 1
+
+	count, n := readCompressedInt(payload[pos:])
+	if n == 0 {
+		return -1
+	}
+
+	pos += n
+
+	for range count {
+		if pos >= len(payload) {
+			return -1
+		}
+
+		_, n = readCompressedInt(payload[pos:])
+		if n == 0 {
+			return -1
+		}
+
+		pos += n
+	}
+
+	pos = skipRawBytes(payload, pos)
+	if pos < 0 || pos >= len(payload) {
+		return -1
+	}
+
+	if pairs, n := readCompressedInt(payload[pos:]); n == 0 || pairs != 0 {
+		return -1
+	}
+
+	return skipRawBytes(payload, pos+1)
+}
+
+// skipRawBytes skips a compressed length at payload[at] and that many bytes
+// behind it, returning the offset past them or -1.
+func skipRawBytes(payload []byte, at int) int {
+	if at >= len(payload) {
+		return -1
+	}
+
+	size, n := readCompressedInt(payload[at:])
+	if n == 0 || at+n+size > len(payload) {
+		return -1
+	}
+
+	return at + n + size
+}
+
+// parseRowStreamTo is parseRowStream reporting where the stream stopped.
+func parseRowStreamTo(
+	payload []byte, offset, numCols int, activeCols []int, prev []string, colTypes []int, shape oerShape,
+	lob lobRowShape,
+) ([][]interface{}, rowStreamEnd) {
 	if numCols == 0 {
-		return nil
+		return nil, noRowStream
 	}
 
 	cur := make([]string, numCols)
@@ -3898,12 +4120,10 @@ func parseRowStream(
 		// which previously made such rows vanish. Match the full footer instead.
 		if offset+3 <= len(payload) &&
 			payload[offset] == 0x08 && payload[offset+1] == 0x01 && payload[offset+2] == 0x06 {
-			break
+			return rows, rowStreamEnd{offset: offset, clean: true}
 		}
 
-		if offset+9 <= len(payload) && string(payload[offset:offset+9]) == "ORA-01403" {
-			break // end-of-data marker
-		}
+		rowStart := offset
 
 		row := make([]interface{}, numCols)
 		for i := range numCols {
@@ -3940,21 +4160,23 @@ func parseRowStream(
 		}
 
 		if !valid {
-			break
+			return rows, rowStreamEnd{offset: rowStart, clean: false}
 		}
 
 		rows = append(rows, row)
 
 		next, newOffset, cont := readRowSeparator(payload, offset, numCols)
 		if !cont {
-			break
+			// A separator that advanced and still stopped is a descriptor the
+			// packet boundary cut: more of the stream follows elsewhere.
+			return rows, rowStreamEnd{offset: offset, clean: newOffset == offset}
 		}
 
 		activeCols = next
 		offset = newOffset
 	}
 
-	return rows
+	return rows, rowStreamEnd{offset: offset, clean: true}
 }
 
 // readRowSeparator consumes the marker that follows a row and returns the

@@ -268,3 +268,30 @@ func TestExecuteNameIsNotRefusedWithoutThoseTwoControls(t *testing.T) {
 		}
 	}
 }
+
+// TestOpaquePrepareIsRefusedUnderBlockOpaqueDynamicSQL: the opt-in control
+// refuses the opaque forms and an EXECUTE of a name dbbat never read, on an
+// otherwise full-write grant, while a literal PREPARE still runs.
+func TestOpaquePrepareIsRefusedUnderBlockOpaqueDynamicSQL(t *testing.T) {
+	t.Parallel()
+
+	for _, sql := range append(append([]string(nil), opaquePrepares...), "EXECUTE s") {
+		t.Run(sql, func(t *testing.T) {
+			t.Parallel()
+
+			reached, err := runOne(t, controlledSession(store.ControlBlockOpaqueDynamicSQL), sql)
+			if !errors.Is(err, shared.ErrDynamicSQLOpaque) {
+				t.Fatalf("runIntercepted(%q) = %v, want ErrDynamicSQLOpaque", sql, err)
+			}
+
+			if reached {
+				t.Fatalf("runIntercepted(%q) reached the upstream", sql)
+			}
+		})
+	}
+
+	reached, err := runOne(t, controlledSession(store.ControlBlockOpaqueDynamicSQL), "PREPARE s FROM 'DELETE FROM t'")
+	if err != nil || !reached {
+		t.Fatalf("literal PREPARE of a write = (%v, %v), want forwarded", reached, err)
+	}
+}

@@ -31,6 +31,11 @@ type PatternValidationResult struct {
 	// per-session gate — see approval.go — surfaced here instead of staying
 	// invisible until a live statement fails to hold.
 	Error string `json:"error,omitempty"`
+	// Warning is present when the pattern compiles but is anchored at the
+	// start with `^` (after optional inline flags): it only sees the first
+	// statement of a SQL Server batch, a PL/SQL block or a CTE. It never
+	// blocks a save: patterns are matched literally, as written.
+	Warning string `json:"warning,omitempty"`
 }
 
 // QueryValidationResult reports how one sample query fares against the
@@ -111,6 +116,8 @@ func (s *Server) handleValidateGrantDefinitionPatterns(c *gin.Context) {
 		patternResults[i] = PatternValidationResult{Pattern: e.Pattern}
 		if e.Err != nil {
 			patternResults[i].Error = e.Err.Error()
+		} else if shared.ApprovalPatternStartAnchored(e.Pattern) {
+			patternResults[i].Warning = shared.ApprovalPatternStartAnchoredWarning
 		}
 	}
 

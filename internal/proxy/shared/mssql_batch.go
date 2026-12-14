@@ -1,6 +1,10 @@
 package shared
 
-import "github.com/fclairamb/dbbat/internal/store"
+import (
+	"strings"
+
+	"github.com/fclairamb/dbbat/internal/store"
+)
 
 // mssqlBatchWriteKeywords are the writeKeywords that are reserved words in
 // T-SQL. REPLACE is left out: it is MySQL's statement but SQL Server's string
@@ -35,6 +39,33 @@ var mssqlBatchDDLKeywords = []string{"CREATE", "ALTER", "DROP", "TRUNCATE", "RES
 //     database of the instance by name, to a place the server writes to. The
 //     data never crosses dbbat: no byte quota counts it and nothing captures it.
 var mssqlBlockedPatterns = []string{"BACKUP", "RESTORE"}
+
+// mssqlBlockedStatements are refused whatever the grant too, but only where a
+// statement starts (see mssqlAtStatementStart), so `SELECT shutdown FROM t`
+// stays a read. They act on the whole instance, not on the database a grant
+// is scoped to, when the shared upstream login holds the server permission:
+//
+//   - SHUTDOWN stops the instance for every session.
+//   - RECONFIGURE applies pending sp_configure changes instance-wide.
+var mssqlBlockedStatements = []string{"SHUTDOWN", "RECONFIGURE"}
+
+// mssqlReadDBCCCommands are the DBCC subcommands that only read, allowed under
+// read_only and block_ddl. Every other DBCC (SHRINKDATABASE, CHECKDB … REPAIR,
+// FREEPROCCACHE, DROPCLEANBUFFERS, TRACEON …) is refused under those grants.
+var mssqlReadDBCCCommands = []string{"SHOW_STATISTICS", "USEROPTIONS", "SQLPERF", "INPUTBUFFER", "OPENTRAN"}
+
+// mssqlOperandKeywords are words after which a word is an operand, a name or
+// an alias rather than the start of a statement. Each must never end a
+// statement itself: ON (`SET NOCOUNT ON`), NULL (`IS NULL`), OUTPUT, VALUES
+// (`DEFAULT VALUES`), UPDATE (`FOR UPDATE`) and RETURN can, so they are left
+// out and a verb behind them counts. See mssqlAtStatementStart.
+var mssqlOperandKeywords = []string{
+	"SELECT", "DISTINCT", "AS", "FROM", "JOIN", "APPLY", "BY", "WHERE", "HAVING",
+	"AND", "OR", "NOT", "IN", "IS", "LIKE", "BETWEEN", "CASE", "WHEN", "THEN",
+	"INTO", "TABLE", "VIEW", "PROCEDURE", "PROC", "FUNCTION", "SET", "EXEC",
+	"EXECUTE", "DECLARE", "PRINT", "GOTO", "WITH", "USE", "DATABASE", "SCHEMA",
+	"INDEX", "TYPE",
+}
 
 // mssqlTriggerToggleKeywords start `ENABLE TRIGGER` / `DISABLE TRIGGER`.
 // Neither is reserved, so they only count followed by the reserved TRIGGER.
@@ -73,6 +104,10 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 		return ErrMSSQLPatternBlocked
 	}
 
+	if mssqlBatchScan(matchable, false, mssqlStatementMatcher(mssqlBlockedStatements)) {
+		return ErrMSSQLPatternBlocked
+	}
+
 	if !grant.IsReadOnly() && !grant.ShouldBlockDDL() {
 		return nil
 	}
@@ -85,13 +120,17 @@ func ValidateMSSQLBatch(sql string, grant *store.Grant) error {
 	// trigger) and leads with no keyword above.
 	togglesTrigger := mssqlBatchTogglesTrigger(matchable)
 
+	// DBCC is an instance tool: SHRINKDATABASE, FREEPROCCACHE, CHECKDB with
+	// REPAIR and the like change the server, a handful only read.
+	adminDBCC := mssqlBatchRunsAdminDBCC(matchable)
+
 	if grant.IsReadOnly() &&
-		(selectInto || togglesTrigger || mssqlBatchHasKeyword(matchable, mssqlBatchWriteKeywords)) {
+		(selectInto || togglesTrigger || adminDBCC || mssqlBatchHasKeyword(matchable, mssqlBatchWriteKeywords)) {
 		return ErrReadOnlyViolation
 	}
 
 	if grant.ShouldBlockDDL() &&
-		(selectInto || togglesTrigger || mssqlBatchHasKeyword(matchable, mssqlBatchDDLKeywords)) {
+		(selectInto || togglesTrigger || adminDBCC || mssqlBatchHasKeyword(matchable, mssqlBatchDDLKeywords)) {
 		return ErrDDLBlocked
 	}
 
@@ -142,6 +181,91 @@ func mssqlBatchTogglesTrigger(s string) bool {
 
 		return false
 	})
+}
+
+// mssqlStatementMatcher matches any of keywords as a bare word where a
+// statement starts. The keywords are verbs that are not keywords anywhere
+// else in a statement, so this tells `SHUTDOWN` from a column named shutdown.
+func mssqlStatementMatcher(keywords []string) func(p *useScanner) bool {
+	return func(p *useScanner) bool {
+		if !mssqlAtStatementStart(p.s, p.i) {
+			return false
+		}
+
+		for _, kw := range keywords {
+			if p.keyword(kw) {
+				return true
+			}
+		}
+
+		return false
+	}
+}
+
+// mssqlBatchRunsAdminDBCC reports whether a comment-normalized T-SQL batch
+// runs a DBCC subcommand outside mssqlReadDBCCCommands. Fails closed like
+// mssqlBatchHasKeyword.
+func mssqlBatchRunsAdminDBCC(s string) bool {
+	return mssqlBatchScan(s, true, func(p *useScanner) bool {
+		if !mssqlAtStatementStart(p.s, p.i) || !p.keyword("DBCC") {
+			return false
+		}
+
+		p.spaces()
+
+		for _, cmd := range mssqlReadDBCCCommands {
+			if p.keyword(cmd) {
+				return false
+			}
+		}
+
+		return true
+	})
+}
+
+// mssqlAtStatementStart reports whether a statement can start at position i
+// of a comment-normalized T-SQL batch. T-SQL needs no separator, so a
+// statement starts at the start of the batch, after `;`, after BEGIN, END,
+// ELSE, TRY or CATCH, after the `)` of an IF condition, and right behind the
+// end of another statement. The last one cannot be told from an alias, so
+// the test is the other way round: i is not a statement start only behind an
+// operator, a `,`, a `(`, or a word that expects an operand or a name
+// (mssqlOperandKeywords). Anything else fails closed: `SELECT 1 shutdown` is
+// read as two statements, which is what SQL Server, where these verbs are
+// reserved, does too.
+func mssqlAtStatementStart(s string, i int) bool {
+	j := i
+	for j > 0 && isSQLSpace(s[j-1]) {
+		j--
+	}
+
+	if j == 0 {
+		return true
+	}
+
+	switch s[j-1] {
+	case ',', '(', '=', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '~', '!':
+		return false
+	}
+
+	end := j
+	for j > 0 && isUseNameByte(s[j-1], SyntaxMSSQL) {
+		j--
+	}
+
+	if j == end || (j > 0 && s[j-1] == '.') {
+		// Not a word (`;`, `)`, a literal or a bracketed name), or a name part.
+		return true
+	}
+
+	word := s[j:end]
+	for _, kw := range mssqlOperandKeywords {
+		if strings.EqualFold(word, kw) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // mssqlBatchScan walks a comment-normalized T-SQL batch, stepping over

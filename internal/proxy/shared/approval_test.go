@@ -641,3 +641,145 @@ func TestValidatePatternsMatchesCommentedStatements(t *testing.T) {
 		t.Fatalf("validate-patterns missed a commented statement: %+v", results)
 	}
 }
+
+// anchoredDeletePattern is the shape docs/approvals.md taught before the
+// 2026-12-14 scan's M1, and that operators still have saved.
+const anchoredDeletePattern = `(?i)^\s*DELETE\s+FROM`
+
+// wordBoundaryDeletePattern is the shape docs/approvals.md teaches since.
+const wordBoundaryDeletePattern = `(?i)\bDELETE\s+FROM\b`
+
+// TestAnchoredPatternMatchesEveryPostgresStatement is the 2026-12-14 scan's
+// M1: an anchored pattern only saw the first statement of a simple Query, so
+// a harmless SELECT in front of the DELETE carried it past the hold.
+func TestAnchoredPatternMatchesEveryPostgresStatement(t *testing.T) {
+	t.Parallel()
+
+	compiled := CompileApprovalPatterns([]string{anchoredDeletePattern})
+
+	cases := []struct {
+		name    string
+		sql     string
+		dialect ApprovalDialect
+		want    bool
+	}{
+		{"lone delete", "DELETE FROM orders WHERE id = 1", ApprovalDialectPostgres, true},
+		{"second statement", "SELECT 1; DELETE FROM orders WHERE id = 1", ApprovalDialectPostgres, true},
+		{"second statement, newline", "SELECT 1;\n  delete\n from orders", ApprovalDialectPostgres, true},
+		{"after a commented statement", "SELECT 1 /* ; */; /* x */ DELETE FROM orders", ApprovalDialectPostgres, true},
+		{"third statement", "SELECT 1; SELECT 2; DELETE FROM orders", ApprovalDialectPostgres, true},
+		// A `;` inside a literal or a dollar quote is not a statement break.
+		{"semicolon in a literal", "SELECT '; DELETE FROM orders'", ApprovalDialectPostgres, false},
+		{"semicolon in a dollar quote", "SELECT $$; DELETE FROM orders$$", ApprovalDialectPostgres, false},
+		{"two selects", "SELECT 1; SELECT 2", ApprovalDialectPostgres, false},
+		{"single statement with trailing semicolon", "SELECT 1;", ApprovalDialectPostgres, false},
+		// Only PostgreSQL splits: T-SQL and PL/SQL do not split soundly, so
+		// an anchored pattern still misses there (the endpoint warns).
+		{"tsql batch not split", "SELECT 1; DELETE FROM orders", ApprovalDialectMSSQL, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			pattern, got := compiled.MatchDialect(tc.sql, tc.dialect)
+			if got != tc.want {
+				t.Fatalf("MatchDialect(%q) = %v, want %v", tc.sql, got, tc.want)
+			}
+
+			if got && pattern != anchoredDeletePattern {
+				t.Fatalf("wrong pattern reported: %q", pattern)
+			}
+		})
+	}
+}
+
+// TestWordBoundaryPatternHoldsUnsplittableShapes documents why the docs
+// teach word boundaries: these texts cannot be split into statements, and
+// only an unanchored pattern sees the DELETE inside them.
+func TestWordBoundaryPatternHoldsUnsplittableShapes(t *testing.T) {
+	t.Parallel()
+
+	anchored := CompileApprovalPatterns([]string{anchoredDeletePattern})
+	bounded := CompileApprovalPatterns([]string{wordBoundaryDeletePattern})
+
+	cases := []struct {
+		name    string
+		sql     string
+		dialect ApprovalDialect
+	}{
+		{"tsql batch", "SELECT 1\nDELETE FROM orders WHERE id = 1", ApprovalDialectMSSQL},
+		{"oracle anonymous block", "BEGIN\n  DELETE FROM orders WHERE id = 1;\nEND;", ApprovalDialectOracle},
+		{"postgres data-modifying cte", "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d", ApprovalDialectPostgres},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, ok := bounded.MatchDialect(tc.sql, tc.dialect); !ok {
+				t.Fatalf("word-boundary pattern did not hold %q", tc.sql)
+			}
+
+			if _, ok := anchored.MatchDialect(tc.sql, tc.dialect); ok {
+				t.Fatalf("anchored pattern unexpectedly held %q: update docs/approvals.md", tc.sql)
+			}
+		})
+	}
+}
+
+// TestWordBoundaryPatternPositiveControls pins what the word-boundary pattern
+// leaves alone, and what it does with literals: literals are kept in both
+// matched copies, so a literal holding the full pattern text is held (fails
+// closed), while one only mentioning the word is not.
+func TestWordBoundaryPatternPositiveControls(t *testing.T) {
+	t.Parallel()
+
+	compiled := CompileApprovalPatterns([]string{wordBoundaryDeletePattern})
+
+	cases := []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{"lone select", "SELECT * FROM orders", false},
+		{"word in a literal", "SELECT * FROM orders WHERE note = 'to delete'", false},
+		{"word in an identifier", "SELECT deleted_from FROM orders", false},
+		{"pattern text in a literal", "SELECT 'delete from orders'", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, got := compiled.MatchDialect(tc.sql, ApprovalDialectPostgres); got != tc.want {
+				t.Fatalf("MatchDialect(%q) = %v, want %v", tc.sql, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApprovalPatternStartAnchored(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]bool{
+		`^DELETE`:                  true,
+		`(?i)^\s*DELETE\s+FROM`:    true,
+		`  (?i)^DELETE`:            true,
+		`(?i)(?s)^DELETE`:          true,
+		`(?-s)^DELETE`:             true,
+		`\ADELETE`:                 true,
+		`(?i)\ADELETE`:             true,
+		`(?i)\bDELETE\s+FROM\b`:    false,
+		`DELETE`:                   false,
+		`(?i)(GRANT|REVOKE)`:       false,
+		`(?i)\bDELETE\b.*^`:        false,
+		`(?i)(DELETE|^TRUNCATE)\b`: false,
+	}
+
+	for pattern, want := range cases {
+		if got := ApprovalPatternStartAnchored(pattern); got != want {
+			t.Errorf("ApprovalPatternStartAnchored(%q) = %v, want %v", pattern, got, want)
+		}
+	}
+}

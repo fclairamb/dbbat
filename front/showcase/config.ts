@@ -96,7 +96,7 @@ export const DEFINITION_NAME = env(
  * RE2 pattern carried by the showcase grant. It matches the UPDATE the video
  * scenario issues, which is what parks that statement on a human.
  */
-export const APPROVAL_PATTERN = "(?i)^\\s*UPDATE\\b";
+export const APPROVAL_PATTERN = "(?i)\\bUPDATE\\b";
 
 /** Fixed capture geometry — see the spec: 1280x800 everywhere. */
 export const VIEWPORT = { width: 1280, height: 800 };

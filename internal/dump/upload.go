@@ -28,6 +28,10 @@ import (
 // every download would have to LIST the bucket. Implemented by *store.Store.
 type Recorder interface {
 	SetConnectionDumpKey(ctx context.Context, connectionUID uuid.UUID, key string) error
+
+	// ClearConnectionDumpKey forgets the key again, when the capture was
+	// deleted while its upload was in flight.
+	ClearConnectionDumpKey(ctx context.Context, connectionUID uuid.UUID) error
 }
 
 // Uploader configuration errors.
@@ -111,6 +115,10 @@ type Uploader struct {
 	closeMu sync.RWMutex
 	closed  chan struct{}
 	done    bool
+
+	// hook, set by tests only, runs at fixed points of upload so a concurrent
+	// delete can be placed deterministically.
+	hook func(point int)
 }
 
 // OpenUploader opens the destination bucket and starts the upload workers.
@@ -393,6 +401,11 @@ func (u *Uploader) uploadWithRetry(ctx context.Context, uid uuid.UUID) {
 			return
 		}
 
+		if errors.Is(err, errDeletedDuringUpload) {
+			// The delete won; the upload's traces are already undone.
+			return
+		}
+
 		if attempt == uploadAttempts {
 			u.logger.ErrorContext(ctx, "capture upload failed, leaving capture in the spool",
 				slog.String("connection_uid", uid.String()),
@@ -411,6 +424,11 @@ func (u *Uploader) uploadWithRetry(ctx context.Context, uid uuid.UUID) {
 	}
 }
 
+// errDeletedDuringUpload reports that the spool file was removed — by the
+// capture delete endpoint — while its upload was in flight. Not a failure to
+// retry: the delete won, and whatever the upload had put in place is undone.
+var errDeletedDuringUpload = errors.New("capture deleted during upload")
+
 // upload copies one finished capture to the bucket, records its key on the
 // connection row and only then removes the local copy.
 //
@@ -420,6 +438,14 @@ func (u *Uploader) uploadWithRetry(ctx context.Context, uid uuid.UUID) {
 // spool until the key is stored, the bucket afterwards. Deleting first, or
 // recording last, would open a window where a capture exists but nothing knows
 // where.
+//
+// A delete that lands mid-upload must win. The delete handler removes the
+// spool file it saw while no key was recorded yet, so the spool path (not the
+// fd this function holds open) is re-checked at each step that makes the
+// capture more durable: before committing the object, before recording its
+// key, and after. Whichever check sees the file gone undoes what was done so
+// far. The handler, for its part, re-reads the key after removing the spool
+// file, which covers a removal that lands after the last check here.
 func (u *Uploader) upload(ctx context.Context, uid uuid.UUID) (string, error) {
 	spoolPath := filepath.Join(u.spoolDir, uid.String()+FileExt)
 
@@ -441,26 +467,35 @@ func (u *Uploader) upload(ctx context.Context, uid uuid.UUID) (string, error) {
 
 	key := u.Key(uid, info.ModTime())
 
-	w, err := u.bucket.NewWriter(ctx, key, bucket.PrivateWriterOptions(ContentType))
-	if err != nil {
-		return "", fmt.Errorf("open capture object %q: %w", key, err)
+	if err := u.writeObject(ctx, spoolPath, key, f); err != nil {
+		return "", err
 	}
 
-	if _, err := io.Copy(w, f); err != nil {
-		_ = w.Close()
+	u.testHook(hookCommitted)
 
-		return "", fmt.Errorf("upload capture %q: %w", key, err)
-	}
-
-	if err := w.Close(); err != nil {
-		return "", fmt.Errorf("finalize capture %q: %w", key, err)
+	if !spoolFileExists(spoolPath) {
+		return "", u.undoUpload(ctx, uid, key, false)
 	}
 
 	if err := u.recorder.SetConnectionDumpKey(ctx, uid, key); err != nil {
+		// The spool copy stays and a retry rewrites the same key, but an
+		// object nothing points at must not outlive a final failure: nothing
+		// ever lists the bucket.
+		if delErr := u.Delete(ctx, key); delErr != nil {
+			u.logger.WarnContext(ctx, "failed to delete unrecorded capture object",
+				slog.String("key", key), slog.Any("error", delErr))
+		}
+
 		return "", fmt.Errorf("record capture key %q: %w", key, err)
 	}
 
-	if err := os.Remove(spoolPath); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(spoolPath); err != nil {
+		if os.IsNotExist(err) {
+			// Removed by someone else between the commit check and now: the
+			// capture was deleted, so the object and its key go too.
+			return "", u.undoUpload(ctx, uid, key, true)
+		}
+
 		// The capture is safely in the bucket and addressable; a stuck spool
 		// file is the retention sweep's problem, not a failed upload.
 		u.logger.WarnContext(ctx, "failed to remove spooled capture after upload",
@@ -469,4 +504,98 @@ func (u *Uploader) upload(ctx context.Context, uid uuid.UUID) (string, error) {
 	}
 
 	return key, nil
+}
+
+// writeObject copies the open spool file to key and commits the object, unless
+// the spool file was removed during the copy: then the writer is aborted
+// (its context canceled before Close, which makes gocloud discard it) and
+// errDeletedDuringUpload is returned.
+func (u *Uploader) writeObject(ctx context.Context, spoolPath, key string, f io.Reader) error {
+	writeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	w, err := u.bucket.NewWriter(writeCtx, key, bucket.PrivateWriterOptions(ContentType))
+	if err != nil {
+		return fmt.Errorf("open capture object %q: %w", key, err)
+	}
+
+	if _, err := io.Copy(w, f); err != nil {
+		cancel() // never commit a partial object
+
+		_ = w.Close()
+
+		return fmt.Errorf("upload capture %q: %w", key, err)
+	}
+
+	u.testHook(hookCopied)
+
+	if !spoolFileExists(spoolPath) {
+		cancel()
+
+		_ = w.Close()
+
+		u.logger.InfoContext(ctx, "capture deleted during upload, object discarded",
+			slog.String("key", key))
+
+		return errDeletedDuringUpload
+	}
+
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("finalize capture %q: %w", key, err)
+	}
+
+	return nil
+}
+
+// undoUpload removes a committed object whose capture was deleted while it
+// was being uploaded, and its recorded key when one was already stored.
+func (u *Uploader) undoUpload(ctx context.Context, uid uuid.UUID, key string, keyRecorded bool) error {
+	u.logger.InfoContext(ctx, "capture deleted during upload, removing the uploaded object",
+		slog.String("connection_uid", uid.String()),
+		slog.String("key", key))
+
+	// Not retried: the spool file is gone, so a retry would find nothing to
+	// upload. A failure is logged loudly instead, with the key to remove.
+	if err := u.Delete(ctx, key); err != nil {
+		// The key, when recorded, stays: the object is still addressable and
+		// the delete endpoint can be called again.
+		u.logger.ErrorContext(ctx, "failed to remove the object of a capture deleted during upload",
+			slog.String("connection_uid", uid.String()),
+			slog.String("key", key),
+			slog.Any("error", err))
+
+		return errDeletedDuringUpload
+	}
+
+	if keyRecorded {
+		if err := u.recorder.ClearConnectionDumpKey(ctx, uid); err != nil {
+			u.logger.ErrorContext(ctx, "failed to clear the key of a capture deleted during upload",
+				slog.String("connection_uid", uid.String()),
+				slog.String("key", key),
+				slog.Any("error", err))
+		}
+	}
+
+	return errDeletedDuringUpload
+}
+
+// spoolFileExists stats the spool path itself: an fd held open keeps an
+// unlinked file readable, so only the path says whether it was deleted.
+func spoolFileExists(path string) bool {
+	_, err := os.Stat(path)
+
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// Test hook points inside upload.
+const (
+	hookCopied    = iota // the copy is done, the object not committed yet
+	hookCommitted        // the object is committed, its key not recorded yet
+)
+
+// testHook runs the test hook for a point, if one is set.
+func (u *Uploader) testHook(point int) {
+	if u.hook != nil {
+		u.hook(point)
+	}
 }

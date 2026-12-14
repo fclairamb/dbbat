@@ -320,3 +320,143 @@ func TestValidateMSSQLBatch_OpenLiteralFullWriteAllowed(t *testing.T) {
 	require.NoError(t, ValidateMSSQLBatch("SELECT 'open", controlGrant()))
 	require.NoError(t, ValidateMSSQLBatch("SELECT [open", controlGrant()))
 }
+
+// mssqlInstanceAdmin are refused whatever the grant (mssqlBlockedStatements).
+var mssqlInstanceAdmin = []string{
+	"SHUTDOWN",
+	"SHUTDOWN WITH NOWAIT",
+	"shutdown",
+	"RECONFIGURE",
+	"RECONFIGURE WITH OVERRIDE",
+}
+
+func TestValidateMSSQLBatch_BlocksInstanceAdminUnderEveryGrant(t *testing.T) {
+	t.Parallel()
+
+	grants := map[string]*store.Grant{
+		"full write":          controlGrant(),
+		"read_only":           controlGrant(store.ControlReadOnly),
+		"block_ddl":           controlGrant(store.ControlBlockDDL),
+		"read_only+block_ddl": controlGrant(store.ControlReadOnly, store.ControlBlockDDL),
+	}
+
+	for name, grant := range grants {
+		for _, stmt := range mssqlInstanceAdmin {
+			forms := append(mssqlStatementForms(stmt),
+				"SELECT 1 "+stmt,
+				"SELECT a FROM t "+stmt,
+				"SELECT 1;"+stmt,
+				"IF 1 = 1 BEGIN "+stmt+" END",
+				"IF (1 = 1) "+stmt,
+				"IF 1 = 0 SELECT 1 ELSE "+stmt,
+				"BEGIN TRY "+stmt+" END TRY BEGIN CATCH SELECT 1 END CATCH",
+				"SET NOCOUNT ON "+stmt,
+				"SELECT 'x' "+stmt,
+				"SELECT [a] "+stmt,
+				"SELECT 1 /* c */ "+stmt,
+			)
+			for _, sql := range forms {
+				t.Run(name+"/"+sql, func(t *testing.T) {
+					t.Parallel()
+
+					require.ErrorIs(t, validateMSSQLWithDynamic(sql, grant), ErrMSSQLPatternBlocked)
+				})
+			}
+		}
+	}
+}
+
+func TestValidateMSSQLBatch_AdminDBCC(t *testing.T) {
+	t.Parallel()
+
+	for _, stmt := range []string{
+		"DBCC SHRINKDATABASE(x)",
+		"dbcc freeproccache",
+		"DBCC CHECKDB (d, REPAIR_ALLOW_DATA_LOSS)",
+		"DBCC TRACEON (3604)",
+		"DBCC",
+	} {
+		for _, sql := range mssqlStatementForms(stmt) {
+			t.Run(sql, func(t *testing.T) {
+				t.Parallel()
+
+				require.ErrorIs(t, validateMSSQLWithDynamic(sql, controlGrant(store.ControlReadOnly)), ErrReadOnlyViolation)
+				require.ErrorIs(t, validateMSSQLWithDynamic(sql, controlGrant(store.ControlBlockDDL)), ErrDDLBlocked)
+				require.NoError(t, validateMSSQLWithDynamic(sql, controlGrant()))
+			})
+		}
+	}
+
+	// The read-only subcommands stay allowed under the restricting grants.
+	for _, sql := range []string{
+		"DBCC SHOW_STATISTICS ('t', ix)",
+		"DBCC USEROPTIONS",
+		"dbcc sqlperf(logspace)",
+		"DBCC INPUTBUFFER (52)",
+		"DBCC OPENTRAN",
+	} {
+		require.NoError(t, ValidateMSSQLBatch(sql, controlGrant(store.ControlReadOnly, store.ControlBlockDDL)), sql)
+	}
+
+	// An open literal behind DBCC fails closed under a restricting grant.
+	require.ErrorIs(t, ValidateMSSQLBatch("DBCC SHOW_STATISTICS ('t", controlGrant(store.ControlReadOnly)), ErrReadOnlyViolation)
+}
+
+// TestValidateMSSQLBatch_InstanceAdminWordsAsNames is the positive control:
+// the verbs only count where a statement starts.
+func TestValidateMSSQLBatch_InstanceAdminWordsAsNames(t *testing.T) {
+	t.Parallel()
+
+	grants := []*store.Grant{
+		controlGrant(),
+		controlGrant(store.ControlReadOnly),
+		controlGrant(store.ControlBlockDDL),
+		controlGrant(store.ControlReadOnly, store.ControlBlockDDL),
+	}
+
+	for _, sql := range []string{
+		"SELECT shutdown, reconfigure FROM t",
+		"SELECT [shutdown] FROM t",
+		"SELECT 'SHUTDOWN'",
+		"SELECT N'RECONFIGURE; DBCC SHRINKDATABASE(x)'",
+		"DECLARE @shutdown int",
+		"SELECT t.shutdown, t.dbcc FROM t",
+		"SELECT a AS shutdown FROM t",
+		"SELECT a FROM t WHERE shutdown = 1 AND reconfigure > 0 OR dbcc IN (1)",
+		"SELECT a FROM t JOIN shutdown s ON s.id = t.id",
+		"SELECT COALESCE(shutdown, 0) + reconfigure FROM t",
+		"SELECT * FROM #shutdown",
+		"SELECT 1 -- SHUTDOWN",
+		"WITH shutdown AS (SELECT 1 AS a) SELECT a FROM shutdown",
+		"SELECT CASE WHEN shutdown = 1 THEN dbcc END FROM t",
+	} {
+		for _, grant := range grants {
+			require.NoError(t, validateMSSQLWithDynamic(sql, grant), sql)
+		}
+	}
+}
+
+func TestMSSQLAtStatementStart(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		sql  string
+		want bool
+	}{
+		{"X", true},
+		{"  X", true},
+		{"SELECT 1; X", true},
+		{"BEGIN X", true},
+		{"IF (a) X", true},
+		{"SELECT a X", true},
+		{"SELECT X", false},
+		{"SELECT a, X", false},
+		{"SELECT f(X", false},
+		{"SELECT a = X", false},
+		{"select a from X", false},
+		{"SELECT @v X", true},
+		{"SELECT t.select X", true},
+	} {
+		require.Equal(t, tc.want, mssqlAtStatementStart(tc.sql, len(tc.sql)-1), tc.sql)
+	}
+}

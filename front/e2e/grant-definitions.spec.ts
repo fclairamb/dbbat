@@ -54,7 +54,12 @@ async function fillDefinition(
   // Set every control deterministically (check the desired ones, uncheck the
   // rest) so the helper is idempotent regardless of any state the page may
   // have retained from a prior open.
-  for (const c of ["read_only", "block_copy", "block_ddl"]) {
+  for (const c of [
+    "read_only",
+    "block_copy",
+    "block_ddl",
+    "block_opaque_dynamic_sql",
+  ]) {
     const box = page.locator(`#def-${c}`);
     const want = opts.controls.includes(c);
     if ((await box.isChecked()) !== want) {
@@ -694,5 +699,105 @@ test.describe("Grant Definition routes", () => {
     await loginAs(page, "viewer", "viewer");
     await page.goto(`${DEFS_URL}/00000000-0000-0000-0000-000000000000`);
     await expect(page.getByText("Access Denied")).toBeVisible();
+  });
+});
+
+test.describe("Grant Definition start-anchored approval patterns", () => {
+  // 2026-12-14 security scan M1: a pattern anchored with `^` only sees the
+  // first statement of a T-SQL batch, a PL/SQL block or a CTE. The form warns
+  // (never blocks), on a new definition, after "Test patterns", and on a saved
+  // definition as soon as its page opens.
+  test("an anchored pattern is warned about, saved, and flagged when reopened", async ({
+    authenticatedPage: page,
+  }) => {
+    await page.goto(DEFS_URL);
+    await page.waitForLoadState("networkidle");
+
+    const name = `E2E Anchored ${Date.now()}`;
+    const anchored = "(?i)^\\s*DELETE\\s+FROM";
+    const bounded = "(?i)\\bDELETE\\s+FROM\\b";
+
+    await openCreateDialog(page);
+    await fillDefinition(page, {
+      name,
+      description: "anchored approval pattern",
+      durationValue: "1",
+      durationUnitLabel: "Hours",
+      controls: [],
+    });
+
+    const patterns = page.getByTestId("grant-definition-approval-patterns");
+    const warnings = page.getByTestId("grant-definition-pattern-warnings");
+
+    await patterns.fill(bounded);
+    await expect(warnings).toHaveCount(0);
+
+    await patterns.fill(`${anchored}\n${bounded}`);
+    await expect(warnings).toBeVisible();
+    await expect(warnings.locator("li")).toHaveCount(1);
+    await expect(
+      page.getByTestId("grant-definition-pattern-warning-0")
+    ).toContainText(anchored);
+
+    // The API's own warning replaces the client-side one after a test run.
+    await page
+      .getByTestId("grant-definition-sample-queries")
+      .fill("SELECT 1; DELETE FROM users");
+    await page.getByTestId("grant-definition-test-patterns").click();
+    await expect(page.getByTestId("grant-definition-test-results")).toBeVisible();
+    await expect(warnings.locator("li")).toHaveCount(1);
+    await expect(
+      page.getByTestId("grant-definition-pattern-warning-0")
+    ).toContainText("only sees the first statement");
+    await expect(page.getByTestId("grant-definition-pattern-errors")).toHaveCount(
+      0
+    );
+
+    // A warning never blocks the save.
+    await submitDialog(page);
+
+    await openEditDialog(page, name);
+    await expect(warnings).toBeVisible();
+    await expect(
+      page.getByTestId("grant-definition-pattern-warning-0")
+    ).toContainText(anchored);
+
+    await patterns.fill(bounded);
+    await expect(warnings).toHaveCount(0);
+  });
+});
+
+test.describe("Grant Definition block_opaque_dynamic_sql control", () => {
+  test("is off by default, explains itself and round-trips", async ({
+    authenticatedPage: page,
+  }) => {
+    await page.goto(DEFS_URL);
+    await page.waitForLoadState("networkidle");
+
+    await openCreateDialog(page);
+    const box = page.getByTestId(
+      "grant-definition-control-block_opaque_dynamic_sql"
+    );
+    await expect(box).not.toBeChecked();
+    await expect(
+      page.getByTestId("grant-definition-control-block_opaque_dynamic_sql-help")
+    ).toContainText("built at run time");
+
+    const name = `E2E Opaque ${Date.now()}`;
+    await fillDefinition(page, {
+      name,
+      description: "opaque dynamic SQL refused",
+      durationValue: "1",
+      durationUnitLabel: "Hours",
+      controls: ["block_opaque_dynamic_sql"],
+    });
+    await submitDialog(page);
+
+    await openEditDialog(page, name);
+    await expect(
+      page.getByTestId("grant-definition-control-block_opaque_dynamic_sql")
+    ).toBeChecked();
+    await expect(page.locator("#def-read_only")).not.toBeChecked();
+    await expect(page.locator("#def-block_ddl")).not.toBeChecked();
   });
 });

@@ -27,7 +27,7 @@ import { formatResult } from "./traffic";
 /**
  * The write the agent issues.
  *
- * It matches the grant's approval pattern (`(?i)^\s*UPDATE\b`, see
+ * It matches the grant's approval pattern (`(?i)\bUPDATE\b`, see
  * ../config.ts), which is what parks it on a human. `RETURNING` is there so the
  * released statement answers with rows rather than a bare count — the clip's
  * last beat is the agent finally getting its data.

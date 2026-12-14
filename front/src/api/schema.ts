@@ -3055,9 +3055,15 @@ export interface components {
          *     - `read_only`: Enables PostgreSQL session read-only mode and blocks write queries
          *     - `block_copy`: Blocks all COPY commands (both TO and FROM)
          *     - `block_ddl`: Blocks DDL statements (CREATE, ALTER, DROP, TRUNCATE)
+         *     - `block_opaque_dynamic_sql`: Refuses dynamic SQL built at run time, which dbbat cannot
+         *       read (`EXEC(@v)`, `EXEC sp_executesql @v`, Oracle `EXECUTE IMMEDIATE v`, MySQL
+         *       `PREPARE s FROM @v`), whatever the other controls. `read_only` and `block_ddl` already
+         *       refuse it; this control makes the always-blocked lists (SQL Server `BACKUP`/`RESTORE`,
+         *       Oracle `ALTER SYSTEM`, MySQL `SHUTDOWN`…) absolute under a full-write grant too. Opt-in:
+         *       it refuses ordinary application code that builds SQL at run time.
          * @enum {string}
          */
-        GrantControl: "read_only" | "block_copy" | "block_ddl";
+        GrantControl: "read_only" | "block_copy" | "block_ddl" | "block_opaque_dynamic_sql";
         /**
          * @description A user-initiated request for a grant of a particular shape on a
          *     particular database. Lifecycle: pending → approved/denied/cancelled.
@@ -3736,6 +3742,14 @@ export interface components {
              *     swallows with only a warning log.
              */
             error?: string;
+            /**
+             * @description Present when the pattern compiles but is anchored at the start
+             *     with `^` or `\A` (after optional inline flags). Such a pattern
+             *     only sees the first statement of a SQL Server batch, an Oracle
+             *     PL/SQL block or a PostgreSQL CTE; use word boundaries (`\b`)
+             *     instead. A warning never blocks a save.
+             */
+            warning?: string;
         };
         QueryValidationResult: {
             query: string;
