@@ -51,10 +51,17 @@ function describeResolvedStatementTimeout(resolvedSeconds: number): string {
     : "currently no limit";
 }
 
-const CONTROLS = [
+type GrantControl = GrantDefinition["controls"][number];
+
+const CONTROLS: { value: GrantControl; label: string; help?: string }[] = [
   { value: "read_only", label: "Read Only" },
   { value: "block_copy", label: "Block COPY" },
   { value: "block_ddl", label: "Block DDL" },
+  {
+    value: "block_opaque_dynamic_sql",
+    label: "Block opaque dynamic SQL",
+    help: "Refuses SQL built at run time (EXEC(@v), EXECUTE IMMEDIATE v, PREPARE FROM @v), so the always-blocked statements stay blocked under full write. Off by default: it also refuses application code that builds SQL that way.",
+  },
 ];
 
 // slugify turns free text into a valid definition slug: lowercase,
@@ -332,7 +339,7 @@ export function GrantDefinitionForm({
           ? 1024 * 1024
           : 1024;
 
-    const controlsValue = controls as ("read_only" | "block_copy" | "block_ddl")[];
+    const controlsValue = controls as GrantControl[];
     const maxQueryCounts = maxQueries ? parseInt(maxQueries) : null;
     const maxBytesTransferred = maxBytesValue
       ? parseInt(maxBytesValue) * unitMult
@@ -516,15 +523,26 @@ export function GrantDefinitionForm({
             <Label>Access Controls</Label>
             <div className="space-y-2">
               {CONTROLS.map((c) => (
-                <div key={c.value} className="flex items-center gap-2">
-                  <Checkbox
-                    id={`def-${c.value}`}
-                    checked={controls.includes(c.value)}
-                    onCheckedChange={() => toggleControl(c.value)}
-                  />
-                  <Label htmlFor={`def-${c.value}`} className="cursor-pointer">
-                    {c.label}
-                  </Label>
+                <div key={c.value} className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id={`def-${c.value}`}
+                      data-testid={`grant-definition-control-${c.value}`}
+                      checked={controls.includes(c.value)}
+                      onCheckedChange={() => toggleControl(c.value)}
+                    />
+                    <Label htmlFor={`def-${c.value}`} className="cursor-pointer">
+                      {c.label}
+                    </Label>
+                  </div>
+                  {c.help && (
+                    <p
+                      className="ml-6 text-xs text-muted-foreground"
+                      data-testid={`grant-definition-control-${c.value}-help`}
+                    >
+                      {c.help}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>

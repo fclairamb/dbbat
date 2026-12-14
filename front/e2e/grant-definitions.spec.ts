@@ -54,7 +54,12 @@ async function fillDefinition(
   // Set every control deterministically (check the desired ones, uncheck the
   // rest) so the helper is idempotent regardless of any state the page may
   // have retained from a prior open.
-  for (const c of ["read_only", "block_copy", "block_ddl"]) {
+  for (const c of [
+    "read_only",
+    "block_copy",
+    "block_ddl",
+    "block_opaque_dynamic_sql",
+  ]) {
     const box = page.locator(`#def-${c}`);
     const want = opts.controls.includes(c);
     if ((await box.isChecked()) !== want) {
@@ -759,5 +764,40 @@ test.describe("Grant Definition start-anchored approval patterns", () => {
 
     await patterns.fill(bounded);
     await expect(warnings).toHaveCount(0);
+  });
+});
+
+test.describe("Grant Definition block_opaque_dynamic_sql control", () => {
+  test("is off by default, explains itself and round-trips", async ({
+    authenticatedPage: page,
+  }) => {
+    await page.goto(DEFS_URL);
+    await page.waitForLoadState("networkidle");
+
+    await openCreateDialog(page);
+    const box = page.getByTestId(
+      "grant-definition-control-block_opaque_dynamic_sql"
+    );
+    await expect(box).not.toBeChecked();
+    await expect(
+      page.getByTestId("grant-definition-control-block_opaque_dynamic_sql-help")
+    ).toContainText("built at run time");
+
+    const name = `E2E Opaque ${Date.now()}`;
+    await fillDefinition(page, {
+      name,
+      description: "opaque dynamic SQL refused",
+      durationValue: "1",
+      durationUnitLabel: "Hours",
+      controls: ["block_opaque_dynamic_sql"],
+    });
+    await submitDialog(page);
+
+    await openEditDialog(page, name);
+    await expect(
+      page.getByTestId("grant-definition-control-block_opaque_dynamic_sql")
+    ).toBeChecked();
+    await expect(page.locator("#def-read_only")).not.toBeChecked();
+    await expect(page.locator("#def-block_ddl")).not.toBeChecked();
   });
 });
