@@ -5,7 +5,7 @@
 
 ### Bug Fixes
 
-* **proxy:** require the connector role to open a proxy session ([#602](https://github.com/fclairamb/dbbat/issues/602)) ([2e58f4b](https://github.com/fclairamb/dbbat/commit/2e58f4b2639a3e3981f099166028cfceeb53a41b))
+* **proxy:** opening a proxy session (PostgreSQL, MySQL, SQL Server, MongoDB, Oracle) now requires the `connector` role, on top of a live grant, so removing the role durably cuts an account's new connections even if it can still obtain grants. Accounts whose roles were edited by hand to `admin` and/or `viewer` only lose proxy access; default roles already include `connector`. Sessions already open are not cut ([#602](https://github.com/fclairamb/dbbat/issues/602)) ([2e58f4b](https://github.com/fclairamb/dbbat/commit/2e58f4b2639a3e3981f099166028cfceeb53a41b))
 
 ## [0.37.3](https://github.com/fclairamb/dbbat/compare/v0.37.2...v0.37.3) (2026-12-14)
 
