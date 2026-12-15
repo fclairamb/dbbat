@@ -90,6 +90,12 @@ func (s *Session) authenticate() error {
 
 	s.authenticated = true
 
+	if err := shared.RequireConnector(user); err != nil {
+		s.sendError(err.Error())
+
+		return err
+	}
+
 	// Look up database configuration
 	database, err := shared.ResolveTarget(s.ctx, s.store, shared.TargetRequest{
 		UserID:      user.UID,

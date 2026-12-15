@@ -212,6 +212,10 @@ func (h *dbbatAuthHandler) OnAuthSuccess(_ *gomysqlserver.Conn) error {
 		return ErrServerNotFound
 	}
 
+	if err := shared.RequireConnector(s.user); err != nil {
+		return err
+	}
+
 	db, err := shared.ResolveTarget(s.ctx, s.server.store, shared.TargetRequest{
 		UserID:           s.user.UID,
 		ServerHint:       s.serverHint,

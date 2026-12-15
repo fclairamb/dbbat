@@ -91,6 +91,13 @@ func (s *Session) handlePlainStart(responseTo int32, body bson.Raw) (bool, error
 func (s *Session) authorizeAndEstablish(responseTo int32, user *store.User, userDBHint string) error {
 	s.user = user
 
+	if err := shared.RequireConnector(user); err != nil {
+		_ = s.replyOpMsg(responseTo, errorDoc(codeAuthenticationFailed, codeNameAuthenticationFailed, err.Error()))
+		time.Sleep(authFailDelay)
+
+		return err
+	}
+
 	db, err := s.resolveDatabase(user, userDBHint)
 	if err != nil {
 		s.logger.InfoContext(s.ctx, "MongoDB database resolution failed",

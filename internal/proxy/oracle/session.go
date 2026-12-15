@@ -1360,6 +1360,27 @@ func (s *session) resolveAPIKeyFromSpeedyKey(o5 *O5LogonServer, verifiers []*o5L
 // The client sends AUTH Phase 1 (username), dbbat sends a challenge,
 // the client sends AUTH Phase 2 (encrypted password), dbbat decrypts and verifies.
 // phase1Pkt may be nil (legacy path) or pre-read from the transparent pre-auth relay.
+// lookupConnector loads the dbbat account named in AUTH Phase 1 and checks it
+// holds the connector role.
+//
+// This runs before the password is verified, so a missing connector role is
+// reported exactly like a missing grant: the client cannot tell the two apart,
+// and the role of an account is not disclosed before it logs in.
+func (s *session) lookupConnector(username string) (*store.User, error) {
+	user, err := s.store.GetUserByUsername(s.ctx, s.username)
+	if errors.Is(err, store.ErrUserNotFound) {
+		return nil, fmt.Errorf("%w: %s", ErrUserNotFound, username)
+	} else if err != nil {
+		return nil, fmt.Errorf("user lookup failed for %s: %w", username, err)
+	}
+
+	if err := shared.RequireConnector(user); err != nil {
+		return nil, fmt.Errorf("%w: user=%s: %w", ErrNoActiveGrant, username, err)
+	}
+
+	return user, nil
+}
+
 func (s *session) authenticateClient(phase1Pkt *TNSPacket) error {
 	phase1Pkt, err := s.readPhase1Packet(phase1Pkt)
 	if err != nil {
@@ -1378,12 +1399,9 @@ func (s *session) authenticateClient(phase1Pkt *TNSPacket) error {
 	// Oracle clients uppercase usernames — normalize to lowercase for dbbat lookup
 	s.username = strings.ToLower(username)
 
-	// Look up dbbat user
-	user, err := s.store.GetUserByUsername(s.ctx, s.username)
-	if errors.Is(err, store.ErrUserNotFound) {
-		return fmt.Errorf("%w: %s", ErrUserNotFound, username)
-	} else if err != nil {
-		return fmt.Errorf("user lookup failed for %s: %w", username, err)
+	user, err := s.lookupConnector(username)
+	if err != nil {
+		return err
 	}
 
 	s.user = user

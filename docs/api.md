@@ -320,6 +320,6 @@ carry a `Retry-After` header.
 |------|-------------|
 | `admin` | Full access to all resources and operations |
 | `viewer` | Read-only access to observability data |
-| `connector` | Can only access databases with active grants |
+| `connector` | Can connect to databases through the proxies, on the databases it holds an active grant on. Required to open any proxy session (MCP included): an account without it is refused even with a live grant, so removing it is how an administrator locks someone out |
 
 Users can have multiple roles. The most permissive role applies.
