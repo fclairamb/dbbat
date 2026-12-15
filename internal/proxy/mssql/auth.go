@@ -43,6 +43,10 @@ func (s *session) authenticate(ctx context.Context, login *Login7) error {
 
 	s.user = user
 
+	if err := shared.RequireConnector(user); err != nil {
+		return err
+	}
+
 	database, err := s.resolveDatabase(ctx, user, serverHint, login.Database)
 	if err != nil {
 		return err

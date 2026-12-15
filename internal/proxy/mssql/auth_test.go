@@ -473,6 +473,25 @@ func TestSessionRejectsAUserWithoutAGrant(t *testing.T) {
 	assert.Zero(t, fixture.fake.loginCount())
 }
 
+// TestSessionRejectsAUserWithoutTheConnectorRole proves that removing the
+// connector role locks an account out of the proxy even while it still holds a
+// live grant on the database: the role is the durable off switch, a grant
+// revoke is not.
+func TestSessionRejectsAUserWithoutTheConnectorRole(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthFixture(t, encryptNotSup, "disable")
+
+	require.NoError(t, fixture.store.UpdateUser(context.Background(), fixture.user.UID,
+		store.UserUpdate{Roles: store.StringArray{store.RoleViewer}}))
+
+	_, outcome := fixture.login(t, fixtureUser, fixturePassword, fixtureDBEntry)
+
+	failure := requireLoginFailure(t, outcome)
+	assert.Contains(t, failure.Message, "missing connector role")
+	assert.Zero(t, fixture.fake.loginCount())
+}
+
 // TestSessionReportsAnUpstreamFailureWithoutLeakingIt proves the client is told
 // the class of failure and nothing about the target.
 func TestSessionReportsAnUpstreamFailureWithoutLeakingIt(t *testing.T) {
