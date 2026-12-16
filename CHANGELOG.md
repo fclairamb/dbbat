@@ -5,7 +5,7 @@
 
 ### Features
 
-* **proxy:** mark opaque dynamic SQL on query rows ([#604](https://github.com/fclairamb/dbbat/issues/604)) ([b56e0e6](https://github.com/fclairamb/dbbat/commit/b56e0e626fc31f38cb04c84bbe48ecdf945348e7))
+* **proxy:** query rows now flag dynamic SQL built at run time that dbbat could not read (`dynamic_sql = 'opaque'`): `EXEC(@v)` and `sp_executesql @v` on SQL Server, `EXECUTE IMMEDIATE` and `DBMS_SQL.PARSE` of a variable on Oracle, `PREPARE … FROM @v` and its `EXECUTE` on MySQL/MariaDB. Filtering on it is a dry run of `block_opaque_dynamic_sql` ([#604](https://github.com/fclairamb/dbbat/issues/604)) ([b56e0e6](https://github.com/fclairamb/dbbat/commit/b56e0e626fc31f38cb04c84bbe48ecdf945348e7))
 
 ## [0.37.4](https://github.com/fclairamb/dbbat/compare/v0.37.3...v0.37.4) (2026-12-15)
 
