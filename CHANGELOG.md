@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/fclairamb/dbbat/compare/v0.37.4...v0.38.0) (2026-12-16)
+
+
+### Features
+
+* **proxy:** mark opaque dynamic SQL on query rows ([#604](https://github.com/fclairamb/dbbat/issues/604)) ([b56e0e6](https://github.com/fclairamb/dbbat/commit/b56e0e626fc31f38cb04c84bbe48ecdf945348e7))
+
 ## [0.37.4](https://github.com/fclairamb/dbbat/compare/v0.37.3...v0.37.4) (2026-12-15)
 
 
