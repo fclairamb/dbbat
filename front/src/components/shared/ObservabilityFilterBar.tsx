@@ -46,6 +46,12 @@ export type ObservabilityFilters = {
   /** `/queries` only: the per-statement approval-hold outcome. */
   approval_status?: string;
   /**
+   * `/queries` only: `opaque` narrows to statements carrying dynamic SQL dbbat
+   * could not read — the dry run of `block_opaque_dynamic_sql`. Rows written
+   * before the marker existed carry none, so they never match.
+   */
+  dynamic_sql?: string;
+  /**
    * `/connections` only: still-open sessions. `true` or absent — `false` and
    * "no filter" are the same request, so the off state drops the parameter
    * rather than spelling it out.
@@ -411,6 +417,9 @@ const APPROVAL_STATUS_OPTIONS = [
   { value: "abandoned", label: "Abandoned" },
 ];
 
+// The API accepts `opaque` only; the label says what it selects, in words.
+const DYNAMIC_SQL_OPTIONS = [{ value: "opaque", label: "Unreadable by dbbat" }];
+
 function FilterSelect({
   id,
   label,
@@ -475,6 +484,7 @@ export function ObservabilityFilterBar({
   serverGroups,
   grantDefinitions,
   showApprovalStatus = false,
+  showDynamicSQL = false,
   showActive = false,
   showUidSuffix = false,
   showTimeRange = false,
@@ -488,6 +498,8 @@ export function ObservabilityFilterBar({
   serverGroups?: NamedOption[];
   grantDefinitions?: NamedOption[];
   showApprovalStatus?: boolean;
+  /** `/queries` only: a per-statement marker, like the approval hold. */
+  showDynamicSQL?: boolean;
   /** `/connections` only: a statement has no open/closed state. */
   showActive?: boolean;
   /** `/connections` only: a statement has no uid of its own to search by. */
@@ -510,6 +522,7 @@ export function ObservabilityFilterBar({
     Boolean(filters.grant_uid) ||
     provenance.length > 0 ||
     Boolean(filters.approval_status) ||
+    Boolean(filters.dynamic_sql) ||
     Boolean(filters.uid_suffix) ||
     Boolean(filters.start_time) ||
     Boolean(filters.end_time) ||
@@ -526,6 +539,7 @@ export function ObservabilityFilterBar({
       grant_uid: undefined,
       grant_provenance: undefined,
       approval_status: undefined,
+      dynamic_sql: undefined,
       uid_suffix: undefined,
       start_time: undefined,
       end_time: undefined,
@@ -611,6 +625,18 @@ export function ObservabilityFilterBar({
             value={filters.approval_status}
             onValueChange={(approval_status) => onChange({ approval_status })}
             options={APPROVAL_STATUS_OPTIONS}
+          />
+        )}
+
+        {showDynamicSQL && (
+          <FilterSelect
+            id="filter-dynamic-sql"
+            label="Dynamic SQL"
+            testId="filter-dynamic-sql"
+            placeholder="Any statement"
+            value={filters.dynamic_sql}
+            onValueChange={(dynamic_sql) => onChange({ dynamic_sql })}
+            options={DYNAMIC_SQL_OPTIONS}
           />
         )}
 

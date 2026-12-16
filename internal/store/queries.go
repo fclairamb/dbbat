@@ -233,6 +233,9 @@ func (s *Store) CreateQuery(ctx context.Context, query *Query) (*Query, error) {
 		ResolvedBy:       query.ResolvedBy,
 		ResolvedAt:       query.ResolvedAt,
 		ResolutionReason: query.ResolutionReason,
+		// Computed by the proxy from the statement text before the row is
+		// built, so it is known at insert and the chain seals it.
+		DynamicSQL: query.DynamicSQL,
 	}
 
 	if result.ExecutedAt.IsZero() {
@@ -322,9 +325,9 @@ func (s *Store) appendQueryChainOnce(ctx context.Context, state *chainState, que
 			prevMAC = s.queryGenesisMAC(query.ConnectionID)
 		}
 
-		payload, err := queryChainPayload(
+		payload, err := markedQueryChainPayload(
 			seq, query.UID, query.ConnectionID, query.SQLText,
-			queryParametersJSON(query.Parameters), query.ExecutedAt, prevMAC,
+			queryParametersJSON(query.Parameters), query.ExecutedAt, query.DynamicSQL, prevMAC,
 		)
 		if err != nil {
 			return err
@@ -887,7 +890,8 @@ func (s *Store) buildListQueriesQuery(
 		Model(dest).
 		ColumnExpr("q.uid, q.connection_id, q.sql_text, q.parameters, q.executed_at, q.duration_ms, q.rows_affected, q.error, " +
 			"q.results_truncated, q.results_dropped, q.copy_format, q.copy_direction, " +
-			"q.approval_status, q.approval_pattern, q.resolved_by, q.resolved_at, q.resolution_reason, q.chain_seq, c.user_id, c.database_id").
+			"q.approval_status, q.approval_pattern, q.resolved_by, q.resolved_at, q.resolution_reason, q.dynamic_sql, " +
+			"q.chain_seq, c.user_id, c.database_id").
 		Join("JOIN connections c ON q.connection_id = c.uid")
 
 	if filter.ConnectionID != nil {
@@ -915,6 +919,12 @@ func (s *Store) buildListQueriesQuery(
 	// statements a second human held and released (see approvals.go).
 	if filter.ApprovalStatus != nil {
 		q = q.Where("q.approval_status = ?", *filter.ApprovalStatus)
+	}
+
+	// Also per statement: which ones carried dynamic SQL dbbat could not read.
+	// queries_dynamic_sql_idx (uid, partial on the marked rows) serves it.
+	if filter.DynamicSQL != nil {
+		q = q.Where("q.dynamic_sql = ?", *filter.DynamicSQL)
 	}
 
 	if filter.Text != "" {

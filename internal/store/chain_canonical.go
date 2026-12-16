@@ -99,6 +99,24 @@ func (p *canonicalPayload) writeOptional(field string, value []byte) {
 	p.writeBytes(field, value)
 }
 
+// writeIfSet writes a field only when it is set, and writes **nothing at all**
+// for nil — not writeOptional's absence marker. It exists for a field added to
+// a payload after rows were already sealed under it: those rows have no value,
+// and a marker would change their payload and break every chain they are in.
+// An empty string is still written (present, zero length), so only nil is
+// indistinguishable from the payload as it was before the field existed.
+//
+// The field tags and length prefixes keep this unambiguous: a payload with the
+// field cannot collide with one without it, since the next field's tag is
+// different.
+func (p *canonicalPayload) writeIfSet(field string, value *string) {
+	if value == nil {
+		return
+	}
+
+	p.writeString(field, *value)
+}
+
 func (p *canonicalPayload) bytes() []byte {
 	return p.buf.Bytes()
 }

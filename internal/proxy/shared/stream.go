@@ -106,6 +106,12 @@ func (p *StreamPublisher) Query(queryUID uuid.UUID, q *store.Query) {
 		data["error"] = *q.Error
 	}
 
+	// Omitted rather than blank when unset, like the row's JSON: a client can
+	// treat its presence as the flag.
+	if q.DynamicSQL != nil {
+		data["dynamic_sql"] = *q.DynamicSQL
+	}
+
 	p.stampApproval(data, queryUID, q)
 
 	p.broker.Publish(events.ConnectionQueriesTopic(p.connectionUID.String()), events.EventQuery, data)

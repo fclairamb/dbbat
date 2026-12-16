@@ -306,6 +306,19 @@ docs/mssql.md). MySQL's nearest equivalent is a `FEDERATED` table, and it is the
 same limitation for the same reason — dbbat proxies one server row and cannot
 vouch for what another server runs.
 
+Every such statement is **marked** in `queries`: `dynamic_sql = 'opaque'`,
+whether it was forwarded, refused or held for approval — it is a fact about the
+statement, and `error` / `approval_status` already say what happened to it
+(`PREPARE s FROM @v`, MariaDB's `EXECUTE IMMEDIATE @v`). The marker means "dbbat could not read what ran", never "this
+is suspicious". It is computed by `shared.DynamicSQLMarker`, over the same
+extractor the controls run, so under a grant without
+`block_opaque_dynamic_sql` the marked rows (`GET /api/v1/queries?dynamic_sql=opaque`,
+the "Dynamic SQL" filter on the Queries page) are exactly the statements turning
+that control on would refuse. `EXECUTE <name>` carries no text, so it is marked from `Session.checkedPrepares`: when the name was prepared **on this session** from text dbbat could not read. An `EXECUTE` of a name never prepared here is not marked — dbbat knows nothing about it, which is a different fact. The marker is taken on the command path when the statement starts, not when its row is written from the result-stream goroutine, so re-preparing the name meanwhile cannot change it. It is sealed by the query chain
+(`docs/audit-chain.md`). Rows written before the marker existed carry none:
+unmarked means "not flagged", not "no dynamic SQL". A literal payload dbbat read
+and checked is not marked, nor is a procedure call.
+
 #### The always-blocked list and SQL built at run time
 
 The always-blocked list (`mysqlBlockedPatterns`: `SHUTDOWN`, `RESTART`, `SET GLOBAL`…) applies to every statement dbbat can read,

@@ -665,14 +665,37 @@ The audit chain covers every column of an `audit_log` row: `uid`, `event_type`,
 
 The query chain covers a statement's **immutable identity** only: `uid`,
 `connection_id`, `chain_seq`, `sql_text`, `parameters`, `executed_at`,
-`prev_mac`. It deliberately does not cover the outcome columns — `duration_ms`,
-`rows_affected`, `error`, and the approval resolution — because those are
-written *after* the row is inserted. A MAC covering them would have to be
+`dynamic_sql` (when set, see below), `prev_mac`. It deliberately does not
+cover the outcome columns — `duration_ms`, `rows_affected`, `error`, and the
+approval resolution — because those are written *after* the row is inserted. A MAC covering them would have to be
 recomputed on completion, which would invalidate the `prev_mac` every successor
 already points at.
 
 So the query chain proves **which statements ran, with which parameters, in
 which order**. It does not seal their reported outcome.
+
+One later column is covered too: **`dynamic_sql`**, the marker on a statement
+carrying dynamic SQL dbbat could not read (`'opaque'`; see the "A payload dbbat
+cannot read" sections of `docs/mssql.md`, `docs/oracle.md` and
+`docs/mysql.md`). It is known at insert — it is computed from the statement
+text, not from the outcome — and an audit filter anyone with write access to
+the store could blank silently would be a weak one. Clearing it on a sealed row,
+or setting it on a row sealed without it, is a "statement was modified" break.
+
+It is written into the payload **only when set**, between `executed_at` and
+`prev_mac` (`canonicalPayload.writeIfSet`), never with the absence marker
+`writeOptional` writes for a NULL `parameters`. Every row sealed before the
+column existed has no marker, and its payload has to stay byte for byte what it
+was, or every existing chain would break on upgrade.
+`TestQueryChainPayloadKnownAnswer` pins the unmarked payload unchanged;
+`TestMarkedQueryChainPayloadKnownAnswer` pins the marked one. No backfill marks
+old rows: rewriting a sealed row is exactly what the chain forbids, so an
+unmarked row means "not flagged", not "no dynamic SQL".
+
+The price: a binary older than the marker does not know the field. After a
+rollback, or on an old replica during a rolling upgrade, `audit verify
+--queries` reports every **marked** row as modified. Unmarked rows verify on
+either version.
 
 The row chain covers every column of a `query_rows` row — `uid`, `query_id`,
 `row_number`, `row_data`, `row_size_bytes`, `prev_mac` — because that table is

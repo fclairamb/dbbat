@@ -261,6 +261,7 @@ func (f *fakeApprovalStore) CreatePendingQuery(
 		ExecutedAt:      query.ExecutedAt,
 		ApprovalStatus:  &status,
 		ApprovalPattern: &pattern,
+		DynamicSQL:      query.DynamicSQL,
 	}
 
 	f.pending = append(f.pending, created)

@@ -654,6 +654,12 @@ func (s *Server) republish(ctx context.Context, n store.EventNotification) {
 		data["resolved_at"] = *query.ResolvedAt
 	}
 
+	// Same shape as the local publisher (shared.StreamPublisher.Query): present
+	// only when the statement is marked.
+	if query.DynamicSQL != nil {
+		data["dynamic_sql"] = *query.DynamicSQL
+	}
+
 	if query.ResolvedBy != nil {
 		resolver := map[string]any{"uid": query.ResolvedBy.String()}
 		if u, err := s.store.GetUserByUID(ctx, *query.ResolvedBy); err == nil {

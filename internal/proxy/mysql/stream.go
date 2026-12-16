@@ -104,6 +104,12 @@ type resultStream struct {
 	approvalUID uuid.UUID
 	start       time.Time
 	binary      bool
+	// dynamicSQL is the row's queries.dynamic_sql marker, computed when the
+	// stream is built — on the command path, where the session's
+	// prepared-statement names may be read — because the row is recorded from
+	// the reader goroutine, by which time the client may already be preparing
+	// its next statement under the same name.
+	dynamicSQL *string
 
 	// The sockets a limit violation or a vanished client tears down. Captured
 	// by the handler goroutine before the reader starts: session teardown nils
@@ -160,6 +166,7 @@ func (h *handler) newResultStream(
 		approvalUID:  approvalUID,
 		start:        start,
 		binary:       binary,
+		dynamicSQL:   s.dynamicSQLMarker(sql),
 		upstreamSock: s.upstreamSocket(),
 		clientConn:   clientConn,
 		latch:        s.clientLatch,
@@ -317,7 +324,7 @@ func (st *resultStream) record(err error) {
 			errStr = t.Message()
 		}
 
-		h.recordQuery(st.sql, st.params, st.start, &errStr)
+		h.recordQueryWithUID(uuid.Nil, st.sql, st.params, st.start, nil, false, nil, &errStr, st.dynamicSQL)
 
 		return
 	}
@@ -330,7 +337,7 @@ func (st *resultStream) record(err error) {
 	}
 
 	h.recordQueryWithUID(st.approvalUID, st.sql, st.params, st.start,
-		st.capture.rows, st.capture.truncated, rowsAffected, nil)
+		st.capture.rows, st.capture.truncated, rowsAffected, nil, st.dynamicSQL)
 }
 
 func (st *resultStream) sendHead(head streamHead) {

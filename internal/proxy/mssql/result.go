@@ -826,6 +826,7 @@ func (s *session) recordQueryWith(ctx context.Context, pending *pendingQuery, ou
 		RowsAffected:     outcome.rowsAffected,
 		Error:            queryError,
 		ResultsTruncated: outcome.truncated,
+		DynamicSQL:       pending.dynamicSQL,
 	}
 
 	hasRows := len(outcome.rows) > 0

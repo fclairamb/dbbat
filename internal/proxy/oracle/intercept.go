@@ -1368,6 +1368,9 @@ func (s *session) persistQueryRecord() {
 		SQLText:      pending.cursor.sql,
 		ExecutedAt:   pending.startTime,
 		Parameters:   pending.binds.parameters(),
+		// From the text the row stores, which is the text ValidateOracleQuery
+		// ran over: `EXECUTE IMMEDIATE v_stmt` is marked, a literal is not.
+		DynamicSQL: shared.DynamicSQLMarker(shared.SyntaxOracle, pending.cursor.sql),
 	}
 
 	created, err := s.store.CreateQuery(s.ctx, query)
@@ -1429,6 +1432,9 @@ func (s *session) recordBlockedQuery(sql string, binds execBinds, refusal error)
 		// Last gate before the store: never persist an "error" that is not
 		// readable text. See shared.SanitizeQueryError.
 		Error: shared.SanitizeQueryError(s.ctx, s.logger, &errText),
+		// A refused statement carries the marker too: it is a fact about the
+		// statement, and Error already says what dbbat decided.
+		DynamicSQL: shared.DynamicSQLMarker(shared.SyntaxOracle, sql),
 	}
 
 	go safe.RunGuarded(s.ctx, s.logger, goroutineNameBlockedQuery, func() {
@@ -1541,6 +1547,7 @@ func (s *session) completeQuery(rowsAffected *int64, queryError *string) {
 			Error:            queryError,
 			Parameters:       pending.binds.parameters(),
 			ResultsTruncated: pending.truncated,
+			DynamicSQL:       shared.DynamicSQLMarker(shared.SyntaxOracle, pending.cursor.sql),
 		}
 
 		go safe.RunGuarded(s.ctx, s.logger, goroutineNameQueryRecord, func() {
@@ -1738,6 +1745,7 @@ func (s *session) holdIfNeeded(sql string) (uuid.UUID, error) {
 	return s.approvalGate.Hold(s.ctx, shared.HoldRequest{
 		SQL:        sql,
 		Pattern:    pattern,
+		DynamicSQL: shared.DynamicSQLMarker(shared.SyntaxOracle, sql),
 		StartedAt:  time.Now(),
 		ClientGone: gone,
 		Guard:      s.guard,

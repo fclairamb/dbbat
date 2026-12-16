@@ -538,6 +538,19 @@ Oracle's equivalent is a database link, and `CREATE DATABASE LINK` is already in
 `oracleBlockedPatterns`; a link that already exists is the same limitation —
 dbbat proxies one server row and cannot vouch for what another server runs.
 
+Every such statement is **marked** in `queries`: `dynamic_sql = 'opaque'`,
+whether it was forwarded, refused or held for approval — it is a fact about the
+statement, and `error` / `approval_status` already say what happened to it
+(`EXECUTE IMMEDIATE v_stmt`, `DBMS_SQL.PARSE(c, v_stmt, …)`). The marker means "dbbat could not read what ran", never "this
+is suspicious". It is computed by `shared.DynamicSQLMarker`, over the same
+extractor the controls run, so under a grant without
+`block_opaque_dynamic_sql` the marked rows (`GET /api/v1/queries?dynamic_sql=opaque`,
+the "Dynamic SQL" filter on the Queries page) are exactly the statements turning
+that control on would refuse. It is computed at each of the three row builders (`persistQueryRecord`, `recordBlockedQuery`, `completeQuery`) and at the hold, from the text the row stores. It is sealed by the query chain
+(`docs/audit-chain.md`). Rows written before the marker existed carry none:
+unmarked means "not flagged", not "no dynamic SQL". A literal payload dbbat read
+and checked is not marked, nor is a procedure call.
+
 #### The always-blocked list and SQL built at run time
 
 The always-blocked list (`oracleBlockedPatterns`: `ALTER SYSTEM`, `SET CONTAINER`, `CREATE DATABASE LINK`…) applies to every statement dbbat can read,

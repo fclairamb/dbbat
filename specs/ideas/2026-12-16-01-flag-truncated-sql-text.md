@@ -7,7 +7,7 @@ never takes a prefix for the statement.
 
 ## Why
 
-Found while specifying `specs/todos/2026-12-16-01-mark-opaque-dynamic-sql-in-queries.md`.
+Found while specifying `specs/done/2026/12/2026-12-16-01-mark-opaque-dynamic-sql-in-queries.md`.
 
 SQL Server and MongoDB bound the stored text at 8 KB (`maxSQLTextLen` in
 `internal/proxy/mssql/intercept.go` and `internal/proxy/mongodb/result.go`,
