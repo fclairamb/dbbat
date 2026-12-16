@@ -40,6 +40,8 @@ export interface StreamEventData {
   approval_required?: boolean;
   approval_status?: string;
   approval_pattern?: string;
+  /** `opaque` when the statement carries dynamic SQL dbbat could not read. */
+  dynamic_sql?: string;
   resolution_reason?: string;
   resolved_at?: string;
   resolved_by?: { uid?: string; username?: string; display_name?: string };

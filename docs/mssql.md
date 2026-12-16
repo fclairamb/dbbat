@@ -779,6 +779,19 @@ Oracle, from the same function (`shared.ValidateDynamicSQL`).
 A decidable payload is still just checked, so this is not a blanket refusal of
 dynamic SQL: `EXEC('SELECT 1')` runs under a read-only grant.
 
+Every such statement is **marked** in `queries`: `dynamic_sql = 'opaque'`,
+whether it was forwarded, refused or held for approval — it is a fact about the
+statement, and `error` / `approval_status` already say what happened to it
+(`EXEC(@v)`, `EXEC sp_executesql @v`, a prepared handle whose SQL is one of those). The marker means "dbbat could not read what ran", never "this
+is suspicious". It is computed by `shared.DynamicSQLMarker`, over the same
+extractor the controls run, so under a grant without
+`block_opaque_dynamic_sql` the marked rows (`GET /api/v1/queries?dynamic_sql=opaque`,
+the "Dynamic SQL" filter on the Queries page) are exactly the statements turning
+that control on would refuse. The marker is computed from the **full** texts the controls ran over, not from the stored `sql_text`, which is cut at 8 KB: an `EXEC(@v)` behind 8 KB of padding is marked even though the stored text no longer shows it. It is sealed by the query chain
+(`docs/audit-chain.md`). Rows written before the marker existed carry none:
+unmarked means "not flagged", not "no dynamic SQL". A literal payload dbbat read
+and checked is not marked, nor is a procedure call.
+
 #### The always-blocked list and SQL built at run time
 
 The always-blocked list (`mssqlBlockedPatterns`, `mssqlBlockedStatements`: `BACKUP`, `RESTORE`, `SHUTDOWN`, `RECONFIGURE`) applies to every statement dbbat can read,

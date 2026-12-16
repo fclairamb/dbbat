@@ -1250,6 +1250,8 @@ export function useQueries(
     /** Per-*statement* approval-hold outcome — a different axis from
      * `grant_provenance`, which is about the session's access. */
     approval_status?: string;
+    /** `opaque`: statements carrying dynamic SQL dbbat could not read. */
+    dynamic_sql?: string;
     start_time?: string;
     end_time?: string;
     /**

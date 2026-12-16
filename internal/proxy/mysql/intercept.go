@@ -427,6 +427,35 @@ func (h *handler) rememberPreparedName(sql string) {
 	h.session.checkedPrepares[preparedNameKey(prepared.Name)] = len(prepared.Dynamic.Payloads) > 0
 }
 
+// dynamicSQLMarker is the queries.dynamic_sql marker for one statement on this
+// session: shared.DynamicSQLMarker over its text (`PREPARE s FROM @v`, MariaDB's
+// `EXECUTE IMMEDIATE @v`), plus the half of the pair that carries no text.
+//
+// `EXECUTE <name>` runs whatever the matching PREPARE prepared, so it is marked
+// when checkedPrepares holds the name as false — prepared on this session from
+// text dbbat could not read. A name that was never prepared here (or whose
+// PREPARE was refused, which never reaches the map) is not marked: dbbat knows
+// nothing about it, which is a different fact, and the EXECUTE's own error says
+// what happened to it.
+//
+// Command path only, like every other reader of checkedPrepares.
+func (s *Session) dynamicSQLMarker(sql string) *string {
+	if marker := shared.DynamicSQLMarker(shared.SyntaxMySQL, sql); marker != nil {
+		return marker
+	}
+
+	prepared, readable := shared.MySQLPreparedStatement(sql)
+	if !readable || prepared.Kind != shared.MySQLPrepareExecute {
+		return nil
+	}
+
+	if checked, known := s.checkedPrepares[preparedNameKey(prepared.Name)]; known && !checked {
+		return shared.OpaqueDynamicSQLMarker()
+	}
+
+	return nil
+}
+
 // preparedNameKey folds a prepared-statement name for lookup. MySQL treats these
 // names case-insensitively, so `EXECUTE S` runs what `PREPARE s` prepared and the
 // map must agree.
@@ -456,6 +485,7 @@ func (s *Session) holdIfNeeded(sql string, params *store.QueryParameters) (uuid.
 		SQL:        sql,
 		Params:     params,
 		Pattern:    pattern,
+		DynamicSQL: s.dynamicSQLMarker(sql),
 		StartedAt:  time.Now(),
 		ClientGone: gone,
 		Guard:      s.guard,
@@ -510,8 +540,14 @@ func (s *Session) KillHeldQuery() bool {
 // full result-set response (header packets, row packets, EOF/OK), and any
 // error packets. Replaces the previous JSON-encoded row size which only
 // counted the captured-row payload.
+//
+// It reads the session's prepared-statement names to mark the row (see
+// Session.dynamicSQLMarker), so it must be called from the command path, like
+// every other reader of checkedPrepares. A caller on the result-stream reader
+// goroutine computes the marker on the command path beforehand and calls
+// recordQueryWithUID itself.
 func (h *handler) recordQuery(sql string, params *store.QueryParameters, start time.Time, queryError *string) {
-	h.recordQueryWithUID(uuid.Nil, sql, params, start, nil, false, nil, queryError)
+	h.recordQueryWithUID(uuid.Nil, sql, params, start, nil, false, nil, queryError, h.session.dynamicSQLMarker(sql))
 }
 
 // recordQueryWithUID is recordQuery with an optional pre-existing row uid: when
@@ -525,6 +561,11 @@ func (h *handler) recordQuery(sql string, params *store.QueryParameters, start t
 // dedicated INSERT, so a busy proxy amortizes the round-trip across queries and
 // sessions. The completion write happens after the writer's flush barrier,
 // which is also when results_dropped is known.
+//
+// dynamicSQL is the row's queries.dynamic_sql marker, computed by the caller
+// with Session.dynamicSQLMarker on the command path: this function runs on the
+// result-stream reader goroutine too, where the session's prepared-statement
+// names cannot be read without racing the next command.
 func (h *handler) recordQueryWithUID(
 	queryUID uuid.UUID,
 	sql string,
@@ -534,6 +575,7 @@ func (h *handler) recordQueryWithUID(
 	resultsTruncated bool,
 	rowsAffected *int64,
 	queryError *string,
+	dynamicSQL *string,
 ) {
 	s := h.session
 
@@ -560,6 +602,7 @@ func (h *handler) recordQueryWithUID(
 		RowsAffected:     rowsAffected,
 		Error:            queryError,
 		ResultsTruncated: resultsTruncated,
+		DynamicSQL:       dynamicSQL,
 	}
 
 	// Held statements already have a row; everything else is inserted here.

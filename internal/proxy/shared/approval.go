@@ -524,6 +524,11 @@ type HoldRequest struct {
 	Params *store.QueryParameters
 	// Pattern is the pattern that matched, recorded on the row.
 	Pattern string
+	// DynamicSQL is the queries.dynamic_sql marker (DynamicSQLMarker), set by
+	// the protocols that have dynamic SQL. The pending row is sealed by the
+	// query chain at insert, which for a held statement is before its outcome
+	// exists, so the marker has to travel with the hold or never reach the row.
+	DynamicSQL *string
 	// StartedAt is when the statement arrived.
 	StartedAt time.Time
 	// ClientGone fires when the parked client's socket dies. This is the
@@ -567,6 +572,7 @@ func (g *ApprovalGate) Hold(ctx context.Context, req HoldRequest) (uuid.UUID, er
 		SQLText:      req.SQL,
 		Parameters:   req.Params,
 		ExecutedAt:   startedAt,
+		DynamicSQL:   req.DynamicSQL,
 	}, req.Pattern)
 	if err != nil {
 		g.log(ctx, "failed to persist pending approval", slog.Any("error", err))
@@ -732,6 +738,10 @@ func (g *ApprovalGate) publishPending(ctx context.Context, pending *store.Query,
 		"approval_required": true,
 		"approval_status":   store.ApprovalPending,
 		"approval_pattern":  req.Pattern,
+	}
+
+	if req.DynamicSQL != nil {
+		data["dynamic_sql"] = *req.DynamicSQL
 	}
 
 	g.deps.Broker.Publish(events.ConnectionQueriesTopic(g.connectionUID.String()), events.EventApprovalPending, data)

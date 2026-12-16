@@ -44,6 +44,9 @@ type pendingQuery struct {
 	// for, or "" for a request that prepares nothing. Handles are paired with
 	// statements by position; see resultAccountant.bindPrepared.
 	prepares []string
+	// dynamicSQL is the row's queries.dynamic_sql marker — statement.dynamicSQL,
+	// carried to the row built when the response completes.
+	dynamicSQL *string
 }
 
 // statement is what one client message turned out to be asking for.
@@ -68,6 +71,12 @@ type statement struct {
 	// prepares is pendingQuery.prepares: per request of the message, the
 	// statement a handle is about to be returned for ("" when none).
 	prepares []string
+	// dynamicSQL is the queries.dynamic_sql marker, set by runStatement from
+	// enforce — the full texts the controls run against — and never from text:
+	// the stored sql_text is cut at maxSQLTextLen, and an `EXEC(@v)` behind 8 KB
+	// of padding is forwarded whole, so it has to be marked from what was
+	// checked, not from what is shown.
+	dynamicSQL *string
 }
 
 // interceptClientMessage is the clientMessageHook: every complete message the
@@ -326,6 +335,12 @@ func (s *session) interceptBulkLoad(ctx context.Context, payload []byte) ([]byte
 func (s *session) runStatement(ctx context.Context, payload []byte, st statement) ([]byte, error) {
 	start := time.Now()
 
+	// Once, ahead of every exit: a refused, held or canceled statement carries
+	// the marker exactly as a forwarded one does, since it is a fact about the
+	// statement and not about what was decided. A message refused before it
+	// was read has nothing in enforce, so nothing to mark.
+	st.dynamicSQL = shared.DynamicSQLMarker(shared.SyntaxMSSQL, st.enforce...)
+
 	if st.refusal != nil {
 		return s.refuse(ctx, st, start, st.refusal)
 	}
@@ -355,6 +370,7 @@ func (s *session) runStatement(ctx context.Context, payload []byte, st statement
 		start:       start,
 		approvalUID: approvalUID,
 		prepares:    st.prepares,
+		dynamicSQL:  st.dynamicSQL,
 	})
 
 	// The clock starts *now*, not at `start` above: start is when the client's
@@ -590,6 +606,7 @@ func (s *session) holdIfNeeded(ctx context.Context, st statement) (uuid.UUID, er
 		SQL:        truncateSQL(st.text),
 		Params:     st.params,
 		Pattern:    pattern,
+		DynamicSQL: st.dynamicSQL,
 		StartedAt:  time.Now(),
 		ClientGone: s.clientGone,
 		Guard:      s.guard,
@@ -750,9 +767,10 @@ func (s *session) refuse(ctx context.Context, st statement, start time.Time, cau
 
 	errText := cause.Error()
 	s.recordQuery(ctx, &pendingQuery{
-		sqlText: truncateSQL(st.text),
-		params:  st.params,
-		start:   start,
+		sqlText:    truncateSQL(st.text),
+		params:     st.params,
+		start:      start,
+		dynamicSQL: st.dynamicSQL,
 	}, queryOutcome{queryError: &errText})
 
 	return nil, s.writeRefusal(cause)
@@ -772,9 +790,10 @@ func (s *session) acknowledgeAttention(ctx context.Context, st statement, start 
 
 	errText := attentionCancelReason
 	s.recordQuery(ctx, &pendingQuery{
-		sqlText: truncateSQL(st.text),
-		params:  st.params,
-		start:   start,
+		sqlText:    truncateSQL(st.text),
+		params:     st.params,
+		start:      start,
+		dynamicSQL: st.dynamicSQL,
 	}, queryOutcome{queryError: &errText})
 
 	return nil, s.writeAttentionAck()

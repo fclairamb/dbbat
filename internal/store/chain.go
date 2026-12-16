@@ -234,12 +234,43 @@ func auditChainPayload(
 // prev_mac. The chain therefore proves which statements ran, with which
 // parameters, in which order; it does not seal their reported outcome. See
 // docs/audit-chain.md.
+//
+// The marker (queries.dynamic_sql) is covered too, by markedQueryChainPayload
+// below; this is that function for a row that carries none, which is the shape
+// every row sealed before the column existed has.
 func queryChainPayload(
 	seq int64,
 	uid, connectionUID uuid.UUID,
 	sqlText string,
 	parameters json.RawMessage,
 	executedAt time.Time,
+	prevMAC []byte,
+) ([]byte, error) {
+	return markedQueryChainPayload(seq, uid, connectionUID, sqlText, parameters, executedAt, nil, prevMAC)
+}
+
+// markedQueryChainPayload is queryChainPayload plus the dynamic_sql marker, and
+// what both the append (appendQueryChainOnce) and the verification
+// (verifyQueryRow) call.
+//
+// The marker is the one later addition to the payload. It is known at insert —
+// it is computed from the statement text, not from the outcome — and an audit
+// filter anyone with write access to the store could blank silently would be a
+// weak one, so it is covered: clearing it on a sealed row, or setting it on a
+// row sealed without it, is a "statement was modified" break. It is written
+// **only when set** (writeIfSet), between executed_at and prev_mac, never with
+// writeOptional's absence marker: a row without it must serialize byte for byte
+// as it did before the field existed, or every existing chain would break.
+// TestQueryChainPayloadKnownAnswer pins exactly that, unchanged. The price is
+// that a binary predating the field — after a rollback, or an old replica
+// during a rolling upgrade — reports a marked row as modified.
+func markedQueryChainPayload(
+	seq int64,
+	uid, connectionUID uuid.UUID,
+	sqlText string,
+	parameters json.RawMessage,
+	executedAt time.Time,
+	dynamicSQL *string,
 	prevMAC []byte,
 ) ([]byte, error) {
 	canonicalParams, err := canonicalJSON(parameters)
@@ -254,6 +285,7 @@ func queryChainPayload(
 	p.writeString("sql_text", sqlText)
 	p.writeOptional("parameters", canonicalParams)
 	p.writeString("executed_at", canonicalTime(executedAt))
+	p.writeIfSet("dynamic_sql", dynamicSQL)
 	p.writeBytes("prev_mac", prevMAC)
 
 	return p.bytes(), nil

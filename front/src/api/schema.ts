@@ -1609,7 +1609,9 @@ export interface paths {
          *     Event `data` carries `query_uid`, `connection_uid`, `sql_text`,
          *     `executed_at`, `approval_required` and `approval_status`; resolution
          *     events additionally carry `resolved_by` (`{uid, username,
-         *     display_name}`), `resolved_at` and `resolution_reason`.
+         *     display_name}`), `resolved_at` and `resolution_reason`. Query and
+         *     pending-hold events carry `dynamic_sql` when the statement is marked
+         *     (see the `Query` schema), and leave the key out otherwise.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -4147,6 +4149,11 @@ export interface components {
             resolved_at?: string | null;
             /** @description Reason supplied by the approver (or the system, on abandon) */
             resolution_reason?: string | null;
+            /**
+             * @description `opaque` when one of the texts the grant controls ran against carries dynamic SQL whose payload is built at run time, so dbbat could not read what it ran: `EXEC(@v)` or `EXEC sp_executesql @v` on SQL Server, `EXECUTE IMMEDIATE v_stmt` or `DBMS_SQL.PARSE` of a variable on Oracle, `PREPARE s FROM @v` (and the `EXECUTE s` that runs it) on MySQL/MariaDB. A fact about the statement, not a verdict: it is set on refused and approval-held rows too, and `error` / `approval_status` say what happened. Absent means "not flagged", never "no dynamic SQL": PostgreSQL and MongoDB statements, stored procedure calls, literal payloads dbbat read and checked, and every row written before the marker existed carry none. Sealed by the query chain.
+             * @enum {string|null}
+             */
+            dynamic_sql?: "opaque" | null;
             /**
              * @description Direction of a bulk transfer: `out` for `COPY … TO` (data leaving the database), `in` for `COPY … FROM`. Absent for every statement that is not a COPY.
              * @enum {string|null}
@@ -7596,6 +7603,17 @@ export interface operations {
                  *     pattern carry no status and are excluded by any value here.
                  */
                 approval_status?: "pending" | "approved" | "denied" | "abandoned";
+                /**
+                 * @description Only statements carrying dynamic SQL whose payload is built at run
+                 *     time, which dbbat could not read (`EXEC(@v)`, `EXECUTE IMMEDIATE
+                 *     v_stmt`, `PREPARE s FROM @v` and the `EXECUTE` of such a PREPARE) —
+                 *     see the `dynamic_sql` property of `Query`. Under a grant without
+                 *     `block_opaque_dynamic_sql` this is that control's dry run: the
+                 *     statements it would refuse. Rows written before the marker existed
+                 *     carry none and are never returned. Any value but `opaque` is
+                 *     refused with 400.
+                 */
+                dynamic_sql?: "opaque";
                 /**
                  * @description Only statements whose SQL text contains this text, case-insensitively.
                  *     It is matched literally (`%`, `_` and `\` are not wildcards), trimmed,

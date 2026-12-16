@@ -97,6 +97,32 @@ Blocks schema changes: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `COMMENT`, plus `I
 
 Useful when you need write access (for support intervention, data fixes) but want to prevent accidental schema drift.
 
+### `block_opaque_dynamic_sql`
+
+Refuses dynamic SQL whose text is built at run time, which dbbat cannot read: `EXEC(@v)` and `EXEC sp_executesql @v` (SQL Server), `EXECUTE IMMEDIATE v_stmt` (Oracle), `PREPARE s FROM @v` and the `EXECUTE` of such a name (MySQL/MariaDB). `read_only` and `block_ddl` already refuse these; this control refuses them on an otherwise full-write grant too, so the always-blocked statements (`BACKUP`, `SHUTDOWN`, `ALTER SYSTEM`…) cannot be reached through a string dbbat never saw. Dynamic SQL dbbat *can* read (`EXEC('SELECT 1')`) is checked like any other statement and still runs.
+
+It is off by default because ordinary application code builds SQL at run time. To see what turning it on would break, look at what is already marked.
+
+#### The `dynamic_sql` marker
+
+Every statement carrying such dynamic SQL is marked in the query history, whatever happened to it — forwarded, refused or held for approval: the query carries `dynamic_sql: "opaque"`, shown as a **Dynamic SQL** badge on the Queries page and on the query's own page. The marker says "dbbat could not read what ran", never "this is suspicious".
+
+Filter on it with the **Dynamic SQL** filter on the Queries page, or over the API:
+
+```bash
+curl -H "Authorization: Bearer $DBBAT_API_KEY" \
+  "http://localhost:4200/api/v1/queries?dynamic_sql=opaque&user_id=<uid>"
+```
+
+Under a grant without `block_opaque_dynamic_sql`, that list is the control's **dry run**: it holds exactly the statements the control would refuse, because the marker and the control read the statement with the same code. Narrow it by user, server or grant policy before switching the control on for that policy.
+
+Two limits to keep in mind:
+
+- **Rows written before this release carry no marker.** No backfill marks them (the query history is tamper-evident, and rewriting a sealed row is what it forbids), so an unmarked row means "not flagged", not "no dynamic SQL".
+- **Only SQL Server, Oracle and MySQL/MariaDB are marked.** PostgreSQL and MongoDB statements never are, nor are stored procedure calls (`EXEC dbo.proc`, `CALL p()`), whose bodies dbbat cannot see at all.
+
+The marker is covered by the query chain, so clearing or adding it after the fact shows up in `dbbat audit verify --queries`.
+
 ## Time Windows
 
 Grants are only active within their time window:

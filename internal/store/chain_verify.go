@@ -658,9 +658,9 @@ func (s *Store) verifyQueryRow(row *Query, connectionUID uuid.UUID, expectedSeq 
 		}
 	}
 
-	payload, err := queryChainPayload(
+	payload, err := markedQueryChainPayload(
 		seq, row.UID, row.ConnectionID, row.SQLText,
-		queryParametersJSON(row.Parameters), row.ExecutedAt, row.PrevMAC,
+		queryParametersJSON(row.Parameters), row.ExecutedAt, row.DynamicSQL, row.PrevMAC,
 	)
 	if err != nil {
 		return &ChainBreak{

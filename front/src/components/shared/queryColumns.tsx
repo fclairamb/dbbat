@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { Query, User } from "@/api";
 import type { Column } from "@/components/shared/DataTable";
 import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
+import { DynamicSQLBadge } from "@/components/shared/DynamicSQLBadge";
 import { Badge } from "@/components/ui/badge";
 import { ApprovalStatusBadge } from "@/components/shared/ApprovalStatusBadge";
 import { SortHeader } from "@/components/shared/SortHeader";
@@ -49,10 +50,16 @@ export function buildQueryColumns({
           <span className="font-mono text-xs break-all line-clamp-2">
             {q.sql_text}
           </span>
-          <UnverifiedBadge
-            chained={q.chained}
-            testId={`query-unverified-badge-${q.uid}`}
-          />
+          <div className="flex flex-wrap gap-1">
+            <UnverifiedBadge
+              chained={q.chained}
+              testId={`query-unverified-badge-${q.uid}`}
+            />
+            <DynamicSQLBadge
+              dynamicSql={q.dynamic_sql}
+              testId={`query-dynamic-sql-badge-${q.uid}`}
+            />
+          </div>
         </div>
       ),
     },

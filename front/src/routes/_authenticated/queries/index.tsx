@@ -63,6 +63,7 @@ export const Route = createFileRoute("/_authenticated/queries/")({
     grant_uid: asString(search.grant_uid),
     grant_provenance: asString(search.grant_provenance),
     approval_status: asString(search.approval_status),
+    dynamic_sql: asString(search.dynamic_sql),
     start_time: asString(search.start_time),
     end_time: asString(search.end_time),
     q: searchText(search.q),
@@ -96,6 +97,7 @@ function QueriesPage() {
     grant_uid: search.grant_uid,
     grant_provenance: search.grant_provenance,
     approval_status: search.approval_status,
+    dynamic_sql: search.dynamic_sql,
     start_time: search.start_time,
     end_time: search.end_time,
     since: search.since,
@@ -208,6 +210,7 @@ function QueriesPage() {
         serverGroups={serverGroups}
         grantDefinitions={grantDefinitions}
         showApprovalStatus
+        showDynamicSQL
         showTimeRange
         showTextSearch
       />

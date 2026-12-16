@@ -1064,6 +1064,7 @@ func TestFilteredPaginationUsesAnIndex(t *testing.T) {
 
 	cursor := uuid.Must(uuid.NewV7())
 	pending := ApprovalPending
+	opaque := DynamicSQLOpaque
 
 	// The page size every shape below asks for, and the bound a Sort must stay
 	// under: sorting more than a page's worth to serve a page is the failure.
@@ -1197,6 +1198,15 @@ func TestFilteredPaginationUsesAnIndex(t *testing.T) {
 				GrantProvenance: []GrantProvenance{GrantProvenanceDirect},
 				ApprovalStatus:  &pending,
 				BeforeUID:       &cursor, Limit: 50,
+			},
+		},
+		{
+			// The dynamic-SQL audit filter, on its own: the marked set is
+			// what queries_dynamic_sql_idx (uid, partial) exists to page.
+			name: "dynamic sql",
+			filter: QueryFilter{
+				DynamicSQL: &opaque,
+				BeforeUID:  &cursor, Limit: 50,
 			},
 		},
 	}

@@ -502,6 +502,37 @@ func parseApprovalStatusQuery(c *gin.Context, out **string) bool {
 	return false
 }
 
+// validDynamicSQLMarkers are the values the dynamic_sql filter accepts — the
+// values the queries.dynamic_sql CHECK constraint admits.
+var validDynamicSQLMarkers = []string{store.DynamicSQLOpaque}
+
+// parseDynamicSQLQuery reads the dynamic_sql filter, the same way as
+// approval_status: empty is no filter, anything outside the known values a 400
+// rather than a silently empty page.
+//
+// Also a per-statement property. Rows written before the marker existed carry
+// none, so this lists what was flagged, never everything that ran dynamic SQL.
+func parseDynamicSQLQuery(c *gin.Context, out **string) bool {
+	raw := c.Query("dynamic_sql")
+	if raw == "" {
+		return true
+	}
+
+	for _, valid := range validDynamicSQLMarkers {
+		if raw == valid {
+			value := raw
+			*out = &value
+
+			return true
+		}
+	}
+
+	writeError(c, http.StatusBadRequest, ErrCodeValidationError,
+		"invalid dynamic_sql: must be one of "+strings.Join(validDynamicSQLMarkers, ", "))
+
+	return false
+}
+
 // maxQueryTextFilterLen caps the q search text of GET /queries, in characters.
 const maxQueryTextFilterLen = 500
 
@@ -560,6 +591,10 @@ func (s *Server) handleListQueries(c *gin.Context) {
 	}
 
 	if !parseApprovalStatusQuery(c, &filter.ApprovalStatus) {
+		return
+	}
+
+	if !parseDynamicSQLQuery(c, &filter.DynamicSQL) {
 		return
 	}
 

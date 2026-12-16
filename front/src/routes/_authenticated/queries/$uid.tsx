@@ -13,6 +13,10 @@ import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader, LoadingSpinner } from "@/components/shared/LoadingSpinner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
+import {
+  DYNAMIC_SQL_EXPLANATION,
+  DynamicSQLBadge,
+} from "@/components/shared/DynamicSQLBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -178,6 +182,20 @@ function QueryDetailPage() {
               </div>
               <div>{query.rows_affected ?? "-"}</div>
             </div>
+            {query.dynamic_sql === "opaque" && (
+              <div data-testid="query-detail-dynamic-sql">
+                <div className="text-sm font-medium text-muted-foreground mb-1">
+                  Dynamic SQL
+                </div>
+                <DynamicSQLBadge
+                  dynamicSql={query.dynamic_sql}
+                  testId="query-detail-dynamic-sql-badge"
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {DYNAMIC_SQL_EXPLANATION}
+                </p>
+              </div>
+            )}
             {query.error && (
               <div>
                 <div className="text-sm font-medium text-muted-foreground mb-1">

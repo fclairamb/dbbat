@@ -717,6 +717,13 @@ type QueryParameters struct {
 	BatchTruncated bool `json:"batch_truncated,omitempty"`
 }
 
+// DynamicSQLOpaque is the one value of Query.DynamicSQL: the statement carries
+// dynamic SQL whose payload is built at run time, so dbbat could not read what
+// it ran. It says "dbbat could not read this", never "this is suspicious" —
+// `EXEC sp_executesql @sql, …` is ordinary application code. The CHECK
+// constraint on queries.dynamic_sql admits exactly this value.
+const DynamicSQLOpaque = "opaque"
+
 // Query represents a query execution record
 type Query struct {
 	bun.BaseModel `bun:"table:queries,alias:q"`
@@ -754,6 +761,18 @@ type Query struct {
 	ResolvedBy       *uuid.UUID `bun:"resolved_by,type:uuid" json:"resolved_by,omitempty"`
 	ResolvedAt       *time.Time `bun:"resolved_at" json:"resolved_at,omitempty"`
 	ResolutionReason *string    `bun:"resolution_reason" json:"resolution_reason,omitempty"`
+
+	// DynamicSQL is DynamicSQLOpaque when one of the texts the grant controls
+	// ran against carries a dynamic-SQL form whose payload is built at run time
+	// (`EXEC(@v)`, `EXECUTE IMMEDIATE v_stmt`, `PREPARE s FROM @v`, and on
+	// MySQL an `EXECUTE <name>` of such a PREPARE): SQL dbbat could not read.
+	// It is a fact about the statement, not about what dbbat decided, so a
+	// refused or held row carries it too — Error and ApprovalStatus say what
+	// happened. nil means "not flagged", which is not "no dynamic SQL": every
+	// row written before the column existed is nil, and so is every PostgreSQL
+	// and MongoDB statement. Unlike the outcome columns it is known at insert
+	// and sealed by the query chain — see queryChainPayload.
+	DynamicSQL *string `bun:"dynamic_sql" json:"dynamic_sql,omitempty"`
 
 	// Tamper-evidence: this statement's position in its *connection's* chain,
 	// and the HMAC sealing its immutable identity (uid, connection, position,
@@ -878,6 +897,11 @@ type QueryFilter struct {
 	// from GrantProvenance — that one says which access the session ran under,
 	// this one says which individual statements a second human released.
 	ApprovalStatus *string
+
+	// DynamicSQL narrows to statements carrying dynamic SQL dbbat could not
+	// read (DynamicSQLOpaque, the only value). Rows written before the marker
+	// existed are never returned: they are unflagged, not clean.
+	DynamicSQL *string
 }
 
 // AccessGrant is one *instance* of a GrantDefinition: a named user's

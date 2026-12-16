@@ -17,10 +17,12 @@ import { toast } from "sonner";
 
 import { DataTable, type Column } from "@/components/shared/DataTable";
 import { DetailHeaderView } from "@/components/shared/DetailHeader";
+import { DynamicSQLBadge } from "@/components/shared/DynamicSQLBadge";
 import { FormSection } from "@/components/shared/FormPage";
 import { LoadingSpinner } from "@/components/shared/LoadingSpinner";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { StatCard } from "@/components/shared/StatCard";
+import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
 import { UsageMeter } from "@/components/shared/UsageMeter";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -655,6 +657,36 @@ function ButtonsBadgesSection() {
 <Badge variant="destructive">Terminated</Badge>  // ended by force, failed
 <Badge variant="outline">Archived</Badge>        // a fact, no state`}
       />
+      <Rule title="Markers under a statement">
+        <p>
+          A per-row fact about a statement (it is unchained, it runs SQL dbbat
+          could not read) is a small badge on its own line under the statement
+          text, in the list and on the query page. One shared component per
+          marker in <C>src/components/shared/</C>, rendering nothing when the
+          row is unmarked, with a <C>title</C> that says what it means. Outline
+          for a neutral fact (<C>DynamicSQLBadge</C>: not a verdict), amber
+          outline only when nothing vouches for the row (<C>UnverifiedBadge</C>).
+          The page adds one line of explanation next to it.
+        </p>
+      </Rule>
+      <Example
+        preview={
+          <div className="max-w-md">
+            <span className="font-mono text-xs">
+              DECLARE @v nvarchar(max) = N&apos;…&apos;; EXEC(@v)
+            </span>
+            <div className="flex flex-wrap gap-1">
+              <DynamicSQLBadge dynamicSql="opaque" testId="example-dynamic-sql-badge" />
+              <UnverifiedBadge chained={false} testId="example-unverified-badge" />
+            </div>
+          </div>
+        }
+        code={`<span className="font-mono text-xs">{q.sql_text}</span>
+<div className="flex flex-wrap gap-1">
+  <UnverifiedBadge chained={q.chained} testId={\`query-unverified-badge-\${q.uid}\`} />
+  <DynamicSQLBadge dynamicSql={q.dynamic_sql} testId={\`query-dynamic-sql-badge-\${q.uid}\`} />
+</div>`}
+      />
     </Section>
   );
 }
@@ -838,7 +870,8 @@ function DataDisplaySection() {
             <UsageMeter used={3} limit={null} unit="queries" />
           </div>
         }
-        code={`import { UsageMeter } from "@/components/shared/UsageMeter";
+        code={`import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
+import { UsageMeter } from "@/components/shared/UsageMeter";
 
 // Warning at 80%, destructive at the limit, "unlimited" when none.
 <UsageMeter used={used} limit={grant.max_query_counts} unit="queries" />`}
