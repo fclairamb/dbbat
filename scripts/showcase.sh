@@ -155,7 +155,11 @@ log "waiting for the upstream to accept connections (timeout ${SHOWCASE_PG_TIMEO
 pg_ready=0
 container_died=0
 for _ in $(seq 1 "${SHOWCASE_PG_TIMEOUT}"); do
-  if docker exec "${SHOWCASE_CONTAINER}" pg_isready -U postgres >/dev/null 2>&1; then
+  # -h 127.0.0.1 forces TCP. The official image runs a temporary server during
+  # initdb that listens on the unix socket ONLY (listen_addresses=''), then stops
+  # it and starts the real one; a socket check goes green on the temporary server
+  # and the real one is still down (connection reset) when dbbat dials in.
+  if docker exec "${SHOWCASE_CONTAINER}" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
     pg_ready=1
     break
   fi
@@ -176,12 +180,12 @@ if [ "${pg_ready}" != "1" ]; then
 fi
 
 # pg_isready goes green before init.sql has finished; the demo database is the
-# thing we actually need.
+# thing we actually need (queried over TCP, so it is the final server's answer).
 log "waiting for the demo database to be created (timeout ${SHOWCASE_PG_TIMEOUT}s)"
 demo_ready=0
 container_died=0
 for _ in $(seq 1 "${SHOWCASE_PG_TIMEOUT}"); do
-  if docker exec "${SHOWCASE_CONTAINER}" psql -U postgres -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw demo; then
+  if docker exec "${SHOWCASE_CONTAINER}" psql -h 127.0.0.1 -U postgres -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw demo; then
     demo_ready=1
     break
   fi
