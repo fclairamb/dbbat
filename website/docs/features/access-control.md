@@ -202,7 +202,7 @@ Who guards a database is a property of that **database**, not of the policy
 shape used to reach it. Two prod databases with different on-call teams should
 not force two clones of the same grant definition.
 
-So a server — and, as a fallback, a server group — carries two lists of user
+So a server — and a server group — carries two lists of user
 groups:
 
 | Field | Decides |
@@ -225,16 +225,24 @@ asynchronous policy call: ops can take an hour over it. A hold blocks a live
 wire-protocol connection and needs the fastest competent responder, which is
 usually a smaller group. Different audiences, different latency.
 
-### The fallback chain
+### Two levels for a grant request
 
-For a **grant request**:
+A **grant request** can need two approvals, one per level:
 
-1. the target server's `access_approver_user_group_uids`, if non-empty;
-2. otherwise the **union** of that field across every server group the server
-   currently belongs to;
-3. otherwise admins only.
+1. **server**: the target server's `access_approver_user_group_uids`;
+2. **server group**: the **union** of that field across every server group the
+   server currently belongs to.
 
-For an **approval hold**, one step is prepended:
+A level is required when it names at least one user group, and every required
+level must approve. A server naming its own approvers no longer overrides its
+groups': the application team that owns a database and the ops team that runs
+its cluster both sign off. With no level required, admins decide alone. An
+admin's approval covers every outstanding level at once.
+
+### The fallback chain for approval holds
+
+For an **approval hold**, a single decision releases the statement, and the
+first non-empty list wins:
 
 1. the grant definition's own `approver_user_group_uids`, if non-empty — an
    explicit policy choice, so it wins outright;
@@ -242,11 +250,9 @@ For an **approval hold**, one step is prepended:
 3. otherwise the **union** across the server's groups;
 4. otherwise admins only.
 
-Admins decide at every step. Levels do not union with each other: naming a group
-on the server is how you *override* the group-level default for that one
-database. Groups at the same level do union — several server groups holding the
-same server contribute all their approvers, exactly as several approver groups
-on one definition already do.
+Admins decide at every step. Groups at the same level do union — several server
+groups holding the same server contribute all their approvers, exactly as
+several approver groups on one definition already do.
 
 Configure none of it and you get today's behaviour unchanged: admin-only
 decisions, everywhere.
@@ -271,6 +277,12 @@ approver lists are operational data. When a lead leaves, their replacement has t
 be able to release the hold that is blocking a connection *right now*, not from
 the next grant issuance onwards. The definition's `approver_user_group_uids`
 keeps the opposite, versioned behaviour.
+
+An approval already recorded on a pending grant request survives an edit. When
+an edit removes the last outstanding level of such a request, the request is
+completed on the spot and the grant issued, with the audit entry marked
+`"via": "approver_list_change"`. The forms list those requests and ask you to
+confirm before saving.
 :::
 
 ### Self-approval is never delegated
@@ -280,7 +292,7 @@ your own held statement. That holds on every path — the API, the web UI, and
 both Slack transports.
 
 Each pending item reports `approver_role` for the calling user (`admin`,
-`definition_approver`, `server_approver`, or empty), which the UI renders as the
+`definition_approver`, `server_approver`, `server_group_approver`, or empty), which the UI renders as the
 hat you are wearing — so an approver can see *why* they can act on one row and
 not the next.
 
