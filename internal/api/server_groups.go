@@ -84,6 +84,9 @@ type serverGroupResponse struct {
 
 	MemberUIDs       []uuid.UUID `json:"member_uids"`
 	ActiveGrantCount int64       `json:"active_grant_count"`
+	// CompletedGrantRequests is set by PATCH: how many pending grant requests
+	// the edit completed.
+	CompletedGrantRequests int `json:"completed_grant_requests,omitempty"`
 }
 
 func (s *Server) serverGroupWithMembers(c *gin.Context, group *store.ServerGroup) (*serverGroupResponse, error) {
@@ -322,7 +325,8 @@ func (s *Server) handleUpdateServerGroup(c *gin.Context) {
 	group.AccessApproverUserGroupUIDs = normalizeUUIDs(req.AccessApproverUserGroupUIDs)
 	group.QueryApproverUserGroupUIDs = normalizeUUIDs(req.QueryApproverUserGroupUIDs)
 
-	if err := s.store.UpdateServerGroup(ctx, group); err != nil {
+	completed, err := s.store.UpdateServerGroupCompleting(ctx, group)
+	if err != nil {
 		if errors.Is(err, store.ErrServerGroupDuplicate) {
 			writeError(c, http.StatusConflict, ErrCodeDuplicateName, err.Error())
 
@@ -341,17 +345,24 @@ func (s *Server) handleUpdateServerGroup(c *gin.Context) {
 	// A nil member_uids means "don't touch membership"; an explicit (even
 	// empty) list replaces it wholesale.
 	if req.MemberUIDs != nil {
-		if err := s.store.SetServerGroupMembers(ctx, group.UID, req.MemberUIDs); err != nil {
+		byMembership, err := s.store.SetServerGroupMembersCompleting(ctx, group.UID, req.MemberUIDs)
+		if err != nil {
 			writeInternalError(c, s.logger, err, "failed to set server group members")
 
 			return
 		}
+
+		completed = append(completed, byMembership...)
 	}
 
 	// Membership and windows are policy: apply to stored data at the next pass.
 	s.wakeRetention()
 
 	currentUser := getCurrentUser(c)
+
+	// An access approver list emptied (or a server leaving) while a member's
+	// request waited only on this group's level completes it.
+	s.announceEditCompletions(ctx, completed, currentUser, "server_group.updated")
 
 	details, _ := json.Marshal(map[string]any{
 		"server_group_uid":                group.UID,
@@ -376,6 +387,8 @@ func (s *Server) handleUpdateServerGroup(c *gin.Context) {
 		return
 	}
 
+	resp.CompletedGrantRequests = len(completed)
+
 	successResponse(c, resp)
 }
 
@@ -393,7 +406,8 @@ func (s *Server) handleDeleteServerGroup(c *gin.Context) {
 
 	ctx := c.Request.Context()
 
-	if err := s.store.DeleteServerGroup(ctx, uid); err != nil {
+	completed, err := s.store.DeleteServerGroupCompleting(ctx, uid)
+	if err != nil {
 		if errors.Is(err, store.ErrServerGroupNotFound) {
 			writeError(c, http.StatusNotFound, ErrCodeNotFound, "server group not found")
 
@@ -407,6 +421,8 @@ func (s *Server) handleDeleteServerGroup(c *gin.Context) {
 
 	currentUser := getCurrentUser(c)
 
+	s.announceEditCompletions(ctx, completed, currentUser, "server_group.deleted")
+
 	details, _ := json.Marshal(map[string]any{"server_group_uid": uid})
 
 	_ = s.store.LogAuditEvent(ctx, &store.AuditEvent{
@@ -415,7 +431,7 @@ func (s *Server) handleDeleteServerGroup(c *gin.Context) {
 		Details:     details,
 	})
 
-	successResponse(c, gin.H{"message": "server group deleted"})
+	successResponse(c, gin.H{"message": "server group deleted", "completed_grant_requests": len(completed)})
 }
 
 // parseServerMemberParams pulls the (group uid, server uid) pair out of the URL.
@@ -510,7 +526,8 @@ func (s *Server) handleAddServerGroupMember(c *gin.Context) {
 		return
 	}
 
-	if err := s.store.AddServerToGroup(ctx, groupUID, serverUID); err != nil {
+	completed, err := s.store.AddServerToGroupCompleting(ctx, groupUID, serverUID)
+	if err != nil {
 		writeInternalError(c, s.logger, err, "failed to add server to group")
 
 		return
@@ -541,11 +558,13 @@ func (s *Server) handleAddServerGroupMember(c *gin.Context) {
 	})
 
 	s.wakeRetention()
+	s.announceEditCompletions(ctx, completed, currentUser, "server_group.member_added")
 
 	successResponse(c, gin.H{
-		"message":             "member added",
-		"live_grants_widened": radius.Grants,
-		"users":               radius.Users,
+		"message":                  "member added",
+		"live_grants_widened":      radius.Grants,
+		"users":                    radius.Users,
+		"completed_grant_requests": len(completed),
 	})
 }
 
@@ -572,7 +591,8 @@ func (s *Server) handleRemoveServerGroupMember(c *gin.Context) {
 		return
 	}
 
-	if err := s.store.RemoveServerFromGroup(ctx, groupUID, serverUID); err != nil {
+	completed, err := s.store.RemoveServerFromGroupCompleting(ctx, groupUID, serverUID)
+	if err != nil {
 		writeInternalError(c, s.logger, err, "failed to remove server from group")
 
 		return
@@ -592,6 +612,76 @@ func (s *Server) handleRemoveServerGroupMember(c *gin.Context) {
 	})
 
 	s.wakeRetention()
+	s.announceEditCompletions(ctx, completed, currentUser, "server_group.member_removed")
 
-	successResponse(c, gin.H{"message": "member removed"})
+	successResponse(c, gin.H{"message": "member removed", "completed_grant_requests": len(completed)})
+}
+
+// handleGetServerGroupReferences — admin-only. The server-group counterpart of
+// GET /servers/{uid}/references, read before an edit: the live grants bound to
+// the group (the membership blast radius) and the pending grant requests the
+// proposed edit would complete.
+//
+// The edit is described by query parameters, each optional:
+// access_approver_user_group_uids=<csv> (empty for "nobody"),
+// member_uids=<csv>, and delete=true.
+func (s *Server) handleGetServerGroupReferences(c *gin.Context) {
+	uid, err := parseUIDParam(c)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, ErrCodeValidationError, "invalid server group UID")
+
+		return
+	}
+
+	ctx := c.Request.Context()
+
+	radius, err := s.store.GetServerGroupBlastRadius(ctx, uid)
+	if err != nil {
+		writeInternalError(c, s.logger, err, "failed to compute server group blast radius")
+
+		return
+	}
+
+	edit := store.ServerGroupEditPreview{Delete: c.Query("delete") == "true"}
+
+	approvers, present, ok := parseUIDListQuery(c, "access_approver_user_group_uids")
+	if !ok {
+		writeError(c, http.StatusBadRequest, ErrCodeValidationError, "invalid access_approver_user_group_uids")
+
+		return
+	}
+
+	if present {
+		edit.AccessApprovers = &approvers
+	}
+
+	members, present, ok := parseUIDListQuery(c, "member_uids")
+	if !ok {
+		writeError(c, http.StatusBadRequest, ErrCodeValidationError, "invalid member_uids")
+
+		return
+	}
+
+	if present {
+		edit.MemberUIDs = &members
+	}
+
+	preview, err := s.store.PreviewServerGroupEdit(ctx, uid, edit)
+	if err != nil {
+		if errors.Is(err, store.ErrServerGroupNotFound) {
+			writeError(c, http.StatusNotFound, ErrCodeNotFound, "server group not found")
+
+			return
+		}
+
+		writeInternalError(c, s.logger, err, "failed to preview the server group edit")
+
+		return
+	}
+
+	successResponse(c, gin.H{
+		"active_grants":                 radius.Grants,
+		"users":                         radius.Users,
+		"would_complete_grant_requests": s.describeCompletions(ctx, preview),
+	})
 }

@@ -436,6 +436,10 @@ func (a *streamAuthorizer) mayReadApprovalEvent(ctx context.Context, ev *events.
 		return true
 	}
 
+	if ev.Type == events.EventGrantRequestUpdated {
+		return a.mayReadGrantRequestEvent(ctx, ev)
+	}
+
 	queryUID, ok := eventUUID(ev.Data, "query_uid")
 	if !ok {
 		return false
@@ -473,6 +477,23 @@ func (a *streamAuthorizer) mayReadApprovalEvent(ctx context.Context, ev *events.
 
 		return a.server.mayViewQuery(ctx, a.user, query)
 	})
+}
+
+// mayReadGrantRequestEvent applies the GET /grant-requests/{uid} rule to a
+// grant-request update: the requester, or anybody who may decide it. Every
+// unknown denies.
+func (a *streamAuthorizer) mayReadGrantRequestEvent(ctx context.Context, ev *events.Event) bool {
+	requestUID, ok := eventUUID(ev.Data, "grant_request_uid")
+	if !ok || a.server.store == nil {
+		return false
+	}
+
+	req, err := a.server.store.GetGrantRequest(ctx, requestUID)
+	if err != nil {
+		return false
+	}
+
+	return req.UserID == a.user.UID || a.server.mayDecideGrantRequest(ctx, a.user, req)
 }
 
 // eventUUID reads a uuid-valued field out of an event payload, reporting

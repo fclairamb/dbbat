@@ -57,6 +57,11 @@ const (
 	EventApprovalResolved = "approval_resolved"
 	// EventConnection is a connection open/close.
 	EventConnection = "connection"
+	// EventGrantRequestUpdated is a grant request that changed (filed, a level
+	// approved, decided). It carries only the request uid and status: the
+	// listener re-reads through REST. Published on TopicApprovalsPending so the
+	// pending-work surfaces refresh.
+	EventGrantRequestUpdated = "grant_request_updated"
 )
 
 // DefaultBuffer is the per-subscriber send-buffer depth. Deep enough to ride

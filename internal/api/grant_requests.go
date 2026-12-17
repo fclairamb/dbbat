@@ -83,7 +83,81 @@ func (s *Server) loadEventContext(ctx context.Context, req *store.GrantRequest, 
 		ev.ApproverSlackIDs = s.approverSlackIDsForRequest(ctx, req)
 	}
 
+	ev.Levels = s.approvalLevelLines(ctx, req, ev.Interactive)
+
 	return ev
+}
+
+// approvalLevelLines renders the request's approval levels for Slack: one
+// line per level, with its approver groups, the Slack IDs of their members
+// (only when the message is interactive, like every other mention), and who
+// approved it. Best-effort: a lookup failure yields no lines.
+func (s *Server) approvalLevelLines(ctx context.Context, req *store.GrantRequest, withMentions bool) []notify.ApprovalLevelLine {
+	d := s.prepareDecoration(ctx, nil, []store.GrantRequest{*req}, nil)
+	levels := d.approvalLevelsFor(req)
+
+	out := make([]notify.ApprovalLevelLine, 0, len(levels))
+
+	for _, level := range levels {
+		line := notify.ApprovalLevelLine{
+			Level:              string(level.Level),
+			ApproverGroupNames: make([]string, 0, len(level.ApproverUserGroups)),
+			ApprovedBy:         level.ApprovedByUsername,
+		}
+
+		if level.ApprovedBy != nil && line.ApprovedBy == "" {
+			line.ApprovedBy = level.ApprovedBy.String()
+		}
+
+		for _, g := range level.ApproverUserGroups {
+			name := g.Name
+			if name == "" {
+				name = g.UID.String()
+			}
+
+			line.ApproverGroupNames = append(line.ApproverGroupNames, name)
+		}
+
+		if withMentions && level.ApprovedBy == nil {
+			line.ApproverSlackIDs = s.slackIDsForUserGroups(ctx, level.ApproverUserGroupUIDs)
+		}
+
+		out = append(out, line)
+	}
+
+	return out
+}
+
+// slackIDsForUserGroups returns the linked Slack IDs of every member of the
+// given user groups, de-duplicated. Best-effort.
+func (s *Server) slackIDsForUserGroups(ctx context.Context, groupUIDs []uuid.UUID) []string {
+	seen := make(map[string]struct{})
+	ids := make([]string, 0)
+
+	for _, groupUID := range groupUIDs {
+		members, err := s.store.ListUserGroupMemberUIDs(ctx, groupUID)
+		if err != nil {
+			s.logger.WarnContext(ctx, "list approver group members failed", slog.Any("error", err))
+
+			continue
+		}
+
+		for _, memberUID := range members {
+			id := s.slackIDForUser(ctx, memberUID)
+			if id == "" {
+				continue
+			}
+
+			if _, dup := seen[id]; dup {
+				continue
+			}
+
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
 }
 
 // approverSlackIDsForRequest returns the Slack user IDs to @-mention on a
@@ -130,18 +204,7 @@ func (s *Server) approverSlackIDsForRequest(ctx context.Context, req *store.Gran
 		return ids
 	}
 
-	for _, groupUID := range groupUIDs {
-		members, err := s.store.ListUserGroupMemberUIDs(ctx, groupUID)
-		if err != nil {
-			s.logger.WarnContext(ctx, "list approver group members failed", slog.Any("error", err))
-
-			continue
-		}
-
-		for _, memberUID := range members {
-			add([]string{s.slackIDForUser(ctx, memberUID)})
-		}
-	}
+	add(s.slackIDsForUserGroups(ctx, groupUIDs))
 
 	return ids
 }
@@ -389,6 +452,7 @@ func (s *Server) handleCreateGrantRequest(c *gin.Context) {
 	ev := s.loadEventContext(ctx, created, nil)
 	ev.Action = notify.GrantActionCreated
 	s.notifyAsync(ev)
+	s.publishGrantRequestUpdate(created)
 
 	successResponse(c, created)
 }
@@ -431,42 +495,11 @@ func (s *Server) handleListGrantRequests(c *gin.Context) {
 		return
 	}
 
-	// Admins wear the admin hat on every row and never consult the chain, so
-	// this path needs no prefetch.
+	// Admins wear the admin hat on every row; the decoration resolves the
+	// page's approval levels once.
 	successResponse(c, gin.H{
-		"grant_requests": s.withApproverHats(c.Request.Context(), currentUser, requests, nil),
+		"grant_requests": s.decorateGrantRequests(c.Request.Context(), currentUser, requests, nil),
 	})
-}
-
-// grantRequestResponse is a request plus the hat the *current* viewer would
-// wear to decide it — "admin", "server_approver", or empty for somebody who may
-// see it but not resolve it (their own request, most often).
-type grantRequestResponse struct {
-	store.GrantRequest
-
-	ApproverRole string `json:"approver_role"`
-}
-
-// withApproverHats decorates a request list for one viewer. The hat is computed
-// per request because the answer is per *server*: an ops lead may decide the
-// staging rows in a list and none of the production ones.
-//
-// approvers is the page-wide resolution when the caller has one, and nil when
-// it does not (an admin listing, where the chain is never reached). Passing it
-// changes only how many round trips the decoration costs, never a hat.
-func (s *Server) withApproverHats(
-	ctx context.Context, user *store.User, requests []store.GrantRequest, approvers *listingApprovers,
-) []grantRequestResponse {
-	out := make([]grantRequestResponse, 0, len(requests))
-
-	for i := range requests {
-		out = append(out, grantRequestResponse{
-			GrantRequest: requests[i],
-			ApproverRole: s.approverHatForRequestWith(ctx, user, &requests[i], approvers),
-		})
-	}
-
-	return out
 }
 
 // listGrantRequestsForNonAdmin returns the caller's own requests plus the
@@ -543,7 +576,7 @@ func (s *Server) listGrantRequestsForNonAdmin(c *gin.Context, currentUser *store
 		}
 	}
 
-	successResponse(c, gin.H{"grant_requests": s.withApproverHats(ctx, currentUser, out, approvers)})
+	successResponse(c, gin.H{"grant_requests": s.decorateGrantRequests(ctx, currentUser, out, approvers)})
 }
 
 // handleGetGrantRequest — role-aware: requesters fetch their own, admins fetch
@@ -590,10 +623,7 @@ func (s *Server) handleGetGrantRequest(c *gin.Context) {
 		return
 	}
 
-	successResponse(c, grantRequestResponse{
-		GrantRequest: *req,
-		ApproverRole: s.approverHatForRequest(c.Request.Context(), currentUser, req),
-	})
+	successResponse(c, s.decorateGrantRequest(c.Request.Context(), currentUser, req))
 }
 
 // decisionSource records where a grant decision originated, recorded in the
@@ -662,18 +692,43 @@ func (s *Server) checkRequestInScope(ctx context.Context, uid uuid.UUID) error {
 }
 
 // approveGrantRequest runs the approve decision: store transition, audit
-// event (with source), and async notification. It returns the raw store
-// error unmapped so each caller can translate it to its own transport
+// events (with source), notification and stream update. It returns the raw
+// store error unmapped so each caller can translate it to its own transport
 // (HTTP status vs Slack ephemeral). Mirrors the deny path below.
+//
+// The store records the caller's approval for every outstanding required
+// level they belong to. When another level is still outstanding the request
+// stays pending: the outcome then carries Action GrantActionLevelApproved and
+// no grant.
 func (s *Server) approveGrantRequest(ctx context.Context, uid uuid.UUID, decider *store.User, source decisionSource) (*decideOutcome, error) {
 	if err := s.checkRequestInScope(ctx, uid); err != nil {
 		return nil, err
 	}
 
-	grant, request, err := s.store.ApproveGrantRequest(ctx, uid, decider.UID)
+	approver, err := s.grantRequestApprover(ctx, decider)
 	if err != nil {
 		return nil, err
 	}
+
+	result, err := s.store.ApproveGrantRequestAs(ctx, uid, approver)
+	if err != nil {
+		return nil, err
+	}
+
+	request := result.Request
+
+	s.recordLevelApprovalAudits(ctx, request, decider, result.Recorded, source)
+
+	if !result.Completed {
+		ev := s.loadEventContext(ctx, request, decider)
+		ev.Action = notify.GrantActionLevelApproved
+		s.notifyAsync(ev) //nolint:contextcheck // notifyAsync detaches by design
+		s.publishGrantRequestUpdate(request)
+
+		return &decideOutcome{Request: request, Event: ev, Action: notify.GrantActionLevelApproved}, nil
+	}
+
+	grant := result.Grant
 
 	details := decisionDetails(map[string]any{
 		"grant_request_uid":  request.UID,
@@ -690,6 +745,7 @@ func (s *Server) approveGrantRequest(ctx context.Context, uid uuid.UUID, decider
 	ev := s.loadEventContext(ctx, request, decider)
 	ev.Action = notify.GrantActionApproved
 	s.notifyAsync(ev) //nolint:contextcheck // notifyAsync detaches by design
+	s.publishGrantRequestUpdate(request)
 
 	return &decideOutcome{Request: request, Grant: grant, Event: ev, Action: notify.GrantActionApproved}, nil
 }
@@ -747,6 +803,7 @@ func (s *Server) denyGrantRequest(ctx context.Context, uid uuid.UUID, decider *s
 	ev := s.loadEventContext(ctx, updated, decider)
 	ev.Action = notify.GrantActionDenied
 	s.notifyAsync(ev) //nolint:contextcheck // notifyAsync detaches by design
+	s.publishGrantRequestUpdate(updated)
 
 	return &decideOutcome{Request: updated, Event: ev, Action: notify.GrantActionDenied}, nil
 }
@@ -833,6 +890,13 @@ func (s *Server) handleApproveGrantRequest(c *gin.Context) {
 		case errors.Is(err, ErrRequestOutOfScope):
 			writeError(c, http.StatusConflict, ErrCodeConflict,
 				"the grant definition's scope no longer covers this user or database")
+		case errors.Is(err, store.ErrApprovalLevelAlreadyRecorded):
+			writeError(c, http.StatusConflict, ErrCodeConflict,
+				"your approval level is already approved; the request is waiting for another level")
+		case errors.Is(err, store.ErrSelfApproval):
+			writeError(c, http.StatusForbidden, ErrCodeForbidden, "you cannot decide your own grant request")
+		case errors.Is(err, store.ErrNotGrantRequestApprover):
+			writeError(c, http.StatusForbidden, ErrCodeForbidden, "you are not an approver for this database")
 		default:
 			writeInternalError(c, s.logger, err, "failed to approve grant request")
 		}
@@ -840,7 +904,12 @@ func (s *Server) handleApproveGrantRequest(c *gin.Context) {
 		return
 	}
 
-	successResponse(c, gin.H{"grant_request": outcome.Request, "grant": outcome.Grant})
+	// 200 either way: the request is still pending after a partial approval
+	// (grant null), approved with its grant once the last level is recorded.
+	successResponse(c, gin.H{
+		"grant_request": s.decorateGrantRequest(c.Request.Context(), currentUser, outcome.Request),
+		"grant":         outcome.Grant,
+	})
 }
 
 // handleDenyGrantRequest — admin or access approver, same gate as approve.
@@ -958,6 +1027,7 @@ func (s *Server) cancelGrantRequest(ctx context.Context, uid uuid.UUID, by *stor
 	ev := s.loadEventContext(ctx, updated, by)
 	ev.Action = notify.GrantActionCancelled
 	s.notifyAsync(ev) //nolint:contextcheck // notifyAsync detaches by design
+	s.publishGrantRequestUpdate(updated)
 
 	return &decideOutcome{Request: updated, Event: ev, Action: notify.GrantActionCancelled}, nil
 }

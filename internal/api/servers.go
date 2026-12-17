@@ -577,7 +577,8 @@ func (s *Server) handleUpdateDatabase(c *gin.Context) {
 		QueryApproverUserGroupUIDs:  req.QueryApproverUserGroupUIDs,
 	}
 
-	if err := s.store.UpdateServer(c.Request.Context(), uid, updates, s.encryptionKey); err != nil {
+	completed, err := s.store.UpdateServerCompleting(c.Request.Context(), uid, updates, s.encryptionKey)
+	if err != nil {
 		s.writeUpdateServerError(c, err)
 
 		return
@@ -587,6 +588,10 @@ func (s *Server) handleUpdateDatabase(c *gin.Context) {
 
 	// Log audit event
 	currentUser := getCurrentUser(c)
+
+	// An access approver list emptied while a request waited only on this
+	// server's level completes it, in the update's own transaction.
+	s.announceEditCompletions(c.Request.Context(), completed, currentUser, "database.updated")
 	details, _ := json.Marshal(map[string]interface{}{
 		"database_uid":   uid,
 		"updated_fields": redactUpdateForAudit(req),
@@ -598,12 +603,14 @@ func (s *Server) handleUpdateDatabase(c *gin.Context) {
 	})
 
 	if test := s.maybeInlineConnectionTest(c, req.TestConnection, uid); test != nil {
-		successResponse(c, gin.H{"message": "database updated", "connection_test": test})
+		successResponse(c, gin.H{
+			"message": "database updated", "connection_test": test, "completed_grant_requests": len(completed),
+		})
 
 		return
 	}
 
-	successResponse(c, gin.H{"message": "database updated"})
+	successResponse(c, gin.H{"message": "database updated", "completed_grant_requests": len(completed)})
 }
 
 // handleDeleteDatabase deletes a database
@@ -1004,9 +1011,29 @@ func (s *Server) handleGetServerReferences(c *gin.Context) {
 		return
 	}
 
+	// With ?access_approver_user_group_uids=<csv> (empty for "nobody"), also
+	// report the pending grant requests saving that list would complete.
+	wouldComplete := make([]pendingCompletionResponse, 0)
+
+	if proposed, present, ok := parseUIDListQuery(c, "access_approver_user_group_uids"); !ok {
+		writeError(c, http.StatusBadRequest, ErrCodeValidationError, "invalid access_approver_user_group_uids")
+
+		return
+	} else if present {
+		preview, err := s.store.PreviewServerAccessApproversEdit(c.Request.Context(), uid, proposed)
+		if err != nil {
+			writeInternalError(c, s.logger, err, "failed to preview the approver edit")
+
+			return
+		}
+
+		wouldComplete = s.describeCompletions(c.Request.Context(), preview)
+	}
+
 	successResponse(c, gin.H{
-		"active_grants": refs.ActiveGrants,
-		"server_groups": refs.ServerGroups,
+		"active_grants":                 refs.ActiveGrants,
+		"server_groups":                 refs.ServerGroups,
+		"would_complete_grant_requests": wouldComplete,
 	})
 }
 

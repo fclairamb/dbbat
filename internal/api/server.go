@@ -486,6 +486,7 @@ func (s *Server) setupRouter() *gin.Engine {
 			serverGroups.PATCH("/:uid", s.requireAdmin(), s.handleUpdateServerGroup)
 			serverGroups.DELETE("/:uid", s.requireAdmin(), s.handleDeleteServerGroup)
 			serverGroups.GET("/:uid/members", s.requireAdmin(), s.handleListServerGroupMembers)
+			serverGroups.GET("/:uid/references", s.requireAdmin(), s.handleGetServerGroupReferences)
 			serverGroups.PUT("/:uid/members/:server_uid", s.requireAdmin(), s.handleAddServerGroupMember)
 			serverGroups.DELETE("/:uid/members/:server_uid", s.requireAdmin(), s.handleRemoveServerGroupMember)
 

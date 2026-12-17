@@ -51,6 +51,9 @@ const (
 	msgOutOfScope      = "The grant definition's scope no longer covers this user or database, " +
 		"so this request can't be approved. Create a direct grant instead."
 	msgDecideFailed = "Something went wrong deciding this request. Try again from the dbbat UI."
+	// msgLevelAlreadyApproved answers an Approve click from somebody whose
+	// approval levels are all recorded while another level is outstanding.
+	msgLevelAlreadyApproved = "Your level has already approved this request. It is waiting for the other level's approvers."
 	// msgNotRequester answers a Withdraw click from anyone but the requester.
 	msgNotRequester = "Only the person who made this request can withdraw it."
 )
@@ -335,6 +338,13 @@ func (s *Server) processSlackDecision(
 		return
 	}
 
+	// A partial approval's thread reply (mentioning the approvers still
+	// needed) is posted by the notifier itself, on both transports and for
+	// web approvals alike.
+	if outcome.Action == notify.GrantActionLevelApproved {
+		return
+	}
+
 	// Success: chat.update already fired via the shared helper's notify;
 	// add the thread reply so watchers get a real notification.
 	decider.postThreadReply(ctx, outcome.Event, outcome.Action)
@@ -362,6 +372,10 @@ func (s *Server) handleSlackDecisionError(
 		s.postEphemeral(ctx, responseURL, msgDefinitionGone)
 	case errors.Is(err, ErrRequestOutOfScope):
 		s.postEphemeral(ctx, responseURL, msgOutOfScope)
+	case errors.Is(err, store.ErrApprovalLevelAlreadyRecorded):
+		s.postEphemeral(ctx, responseURL, msgLevelAlreadyApproved)
+	case errors.Is(err, store.ErrSelfApproval), errors.Is(err, store.ErrNotGrantRequestApprover):
+		s.postEphemeral(ctx, responseURL, msgNotApprover)
 	default:
 		s.logger.WarnContext(ctx, "slack interaction: decide failed", slog.Any("error", err))
 		s.postEphemeral(ctx, responseURL, msgDecideFailed)

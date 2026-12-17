@@ -254,17 +254,22 @@ func TestGrantRequestDecision_ServerGroupFallbackAndUnion(t *testing.T) {
 		t.Fatalf("union member B got %d, want 200: %s", w.Code, w.Body.String())
 	}
 
-	// The server's own list overrides the groups outright: naming only the ops
-	// group there takes the rights away from group B's members.
+	// The server's own list no longer overrides the groups: it adds a second
+	// required level. Group B's member approves the group level only…
 	f.setServerApprovers(t, store.ApproverKindAccess, f.group.UID)
 
-	overridden := f.newGrantRequest(t, "gr-group-4", f.requester)
-	if w := f.decide(t, f.outsider, overridden); w.Code != http.StatusForbidden {
-		t.Fatalf("group-B member after a server-level override got %d, want 403", w.Code)
+	twoLevels := f.newGrantRequest(t, "gr-group-4", f.requester)
+
+	w := f.decide(t, f.outsider, twoLevels)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"pending"`) {
+		t.Fatalf("group-level approval with a server level set got %d (%s), want 200 and still pending",
+			w.Code, w.Body.String())
 	}
 
-	if w := f.decide(t, f.approver, overridden); w.Code != http.StatusOK {
-		t.Fatalf("server-level approver got %d, want 200: %s", w.Code, w.Body.String())
+	// …and the ops member, approver at the server level, completes it.
+	w = f.decide(t, f.approver, twoLevels)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"approved"`) {
+		t.Fatalf("server-level approver got %d (%s), want 200 and approved", w.Code, w.Body.String())
 	}
 }
 
@@ -927,8 +932,8 @@ func TestListGrantRequests_BatchedMatchesPerRow(t *testing.T) {
 		t.Errorf("hat on the server-level request = %q, want %q", role, ApproverHatServer)
 	}
 
-	if role := got[onGrouped.UID.String()]; role != ApproverHatServer {
-		t.Errorf("hat on the group-level request = %q, want %q", role, ApproverHatServer)
+	if role := got[onGrouped.UID.String()]; role != ApproverHatServerGroup {
+		t.Errorf("hat on the group-level request = %q, want %q", role, ApproverHatServerGroup)
 	}
 
 	if _, ok := got[onBare.UID.String()]; ok {
