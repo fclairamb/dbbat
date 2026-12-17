@@ -87,17 +87,26 @@ func TestResolveServerApproverGroupsChain(t *testing.T) {
 	// are independent, with no hierarchy in either direction.
 	assertResolves(t, ctx, store, server.UID, ApproverKindQuery, []uuid.UUID{leads.UID})
 
-	// 4. The server's own list wins outright — it does not add to the groups'.
-	accessOverride := []uuid.UUID{dba.UID}
+	// 4. For access, the server's own list adds a required level: who may act
+	//    on the server's requests is the union of both levels.
+	accessOverride := []uuid.UUID{leads.UID}
 	if err := store.UpdateServer(ctx, server.UID, ServerUpdate{
 		AccessApproverUserGroupUIDs: &accessOverride,
 	}, testEncryptionKey()); err != nil {
 		t.Fatalf("UpdateServer() error = %v", err)
 	}
 
-	assertResolves(t, ctx, store, server.UID, ApproverKindAccess, []uuid.UUID{dba.UID})
-	// …and only for the kind that was set.
-	assertResolves(t, ctx, store, server.UID, ApproverKindQuery, []uuid.UUID{leads.UID})
+	assertResolvesSet(t, ctx, store, server.UID, ApproverKindAccess, []uuid.UUID{leads.UID, ops.UID, dba.UID})
+
+	// …while for queries the server's own list still wins outright.
+	queryOverride := []uuid.UUID{dba.UID}
+	if err := store.UpdateServer(ctx, server.UID, ServerUpdate{
+		QueryApproverUserGroupUIDs: &queryOverride,
+	}, testEncryptionKey()); err != nil {
+		t.Fatalf("UpdateServer(query) error = %v", err)
+	}
+
+	assertResolves(t, ctx, store, server.UID, ApproverKindQuery, []uuid.UUID{dba.UID})
 
 	// 5. Clearing the server list falls back to the groups again. An explicit
 	//    empty list is a real policy change, not a no-op.
@@ -274,7 +283,8 @@ func TestResolveServerApproverGroupsByServers(t *testing.T) {
 			len(all), got)
 	}
 
-	assertSameUUIDSet(t, "own list wins", resolved[own.UID], []uuid.UUID{ops.UID})
+	// Access unions the two levels: own's server list plus group A's.
+	assertSameUUIDSet(t, "both levels", resolved[own.UID], []uuid.UUID{ops.UID, leads.UID})
 	assertSameUUIDSet(t, "single group", resolved[grouped.UID], []uuid.UUID{leads.UID})
 	// leads is named by both groups and must come back once.
 	assertSameUUIDSet(t, "union across groups", resolved[twoGroups.UID], []uuid.UUID{leads.UID, dba.UID})

@@ -575,6 +575,7 @@ func (s *Store) DropAllTables(ctx context.Context) error {
 		"queries",
 		"connections",
 		"instances",
+		"grant_request_approvals",
 		"grant_requests",
 		"grant_definitions",
 		"access_grants",

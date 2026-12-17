@@ -41,11 +41,21 @@ func (s *Store) CreateGrantRequest(ctx context.Context, req *GrantRequest) (*Gra
 		return nil, fmt.Errorf("create grant request: %w", err)
 	}
 
-	if err := s.attachRequestDefinitions(ctx, []*GrantRequest{result}); err != nil {
+	if err := s.attachRequestDetails(ctx, []*GrantRequest{result}); err != nil {
 		return nil, err
 	}
 
 	return result, nil
+}
+
+// attachRequestDetails attaches everything a request read carries beyond its
+// row: the live definition and the recorded level approvals, each batched.
+func (s *Store) attachRequestDetails(ctx context.Context, requests []*GrantRequest) error {
+	if err := s.attachRequestDefinitions(ctx, requests); err != nil {
+		return err
+	}
+
+	return s.attachRequestApprovals(ctx, requests)
 }
 
 // attachRequestDefinitions hangs the **live** version of each request's
@@ -156,7 +166,7 @@ func (s *Store) GetGrantRequest(ctx context.Context, uid uuid.UUID) (*GrantReque
 		return nil, fmt.Errorf("get grant request: %w", err)
 	}
 
-	if err := s.attachRequestDefinitions(ctx, []*GrantRequest{req}); err != nil {
+	if err := s.attachRequestDetails(ctx, []*GrantRequest{req}); err != nil {
 		return nil, err
 	}
 
@@ -200,7 +210,7 @@ func (s *Store) ListGrantRequests(ctx context.Context, filter GrantRequestFilter
 		refs[i] = &requests[i]
 	}
 
-	if err := s.attachRequestDefinitions(ctx, refs); err != nil {
+	if err := s.attachRequestDetails(ctx, refs); err != nil {
 		return nil, err
 	}
 
@@ -225,9 +235,10 @@ func (s *Store) HasPendingRequest(ctx context.Context, userID, definitionID, dat
 	return count > 0, nil
 }
 
-// ApproveGrantRequest atomically transitions a pending request to approved
-// and creates the resulting AccessGrant from the linked definition. The
-// caller (admin) is captured in decided_by + grant.granted_by.
+// ApproveGrantRequest approves a request as an **admin**: it records every
+// outstanding required level with role `admin` and materializes the grant in
+// the same transaction, so an admin approval always completes. The caller is
+// captured in decided_by + grant.granted_by.
 //
 // Returns:
 //   - the resulting grant, the updated request, nil on success
@@ -235,10 +246,15 @@ func (s *Store) HasPendingRequest(ctx context.Context, userID, definitionID, dat
 //   - ErrInvalidTransition if the request isn't pending
 //   - ErrDefinitionInactive if the linked definition was deactivated
 //
-// Wrapped in a transaction so a partial failure (request flipped, grant
-// not created) can't leak.
+// Delegated approvers go through ApproveGrantRequestAs, which may record a
+// partial approval instead.
 func (s *Store) ApproveGrantRequest(ctx context.Context, uid, decidedBy uuid.UUID) (*Grant, *GrantRequest, error) {
-	return s.approveGrantRequestTx(ctx, uid, &decidedBy, decidedBy)
+	outcome, err := s.ApproveGrantRequestAs(ctx, uid, GrantRequestApprover{UserUID: decidedBy, IsAdmin: true})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return outcome.Grant, outcome.Request, nil
 }
 
 // AutoApproveGrantRequest is like ApproveGrantRequest but for definitions
@@ -247,113 +263,33 @@ func (s *Store) ApproveGrantRequest(ctx context.Context, uid, decidedBy uuid.UUI
 // grant still needs a non-nil granted_by column, so it's attributed to
 // the requester themselves (a self-service grant, not an admin-approved
 // one — the audit trail's `via: auto_approve` marker is what distinguishes
-// it).
+// it). It skips the approval levels entirely.
 func (s *Store) AutoApproveGrantRequest(ctx context.Context, uid, requesterID uuid.UUID) (*Grant, *GrantRequest, error) {
-	return s.approveGrantRequestTx(ctx, uid, nil, requesterID)
-}
-
-// approveGrantRequestTx is the shared transition + grant-materialization
-// logic behind ApproveGrantRequest and AutoApproveGrantRequest. decidedBy
-// is nil for an automatic approval (no human made the call); grantedBy is
-// always a real UID since access_grants.granted_by is NOT NULL.
-func (s *Store) approveGrantRequestTx(
-	ctx context.Context,
-	uid uuid.UUID,
-	decidedBy *uuid.UUID,
-	grantedBy uuid.UUID,
-) (*Grant, *GrantRequest, error) {
 	var (
 		grant   *Grant
 		request *GrantRequest
 	)
 
 	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		req := new(GrantRequest)
-		if err := tx.NewSelect().Model(req).Where("uid = ?", uid).For("UPDATE").Scan(ctx); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrGrantRequestNotFound
-			}
-
-			return fmt.Errorf("select request: %w", err)
+		req, err := lockPendingGrantRequest(ctx, tx, uid)
+		if err != nil {
+			return err
 		}
 
-		if req.Status != GrantRequestPending {
-			return ErrInvalidTransition
-		}
-
-		// Materialize from the *live* version of the definition's lineage, not
-		// from whatever version the request happened to be filed against. A
-		// definition edited while a request sat pending was edited precisely
-		// so that what gets issued from here on changes; approving would
-		// otherwise hand out the superseded shape — the exact "operator
-		// tightened the policy and it didn't take" surprise this model exists
-		// to remove. The grant then pins the version it was really issued
-		// from, so nothing changes under it afterwards.
-		def := new(GrantDefinition)
-		if err := tx.NewSelect().Model(def).
-			Where("archived_at IS NULL").
-			Where("lineage_uid = (SELECT lineage_uid FROM grant_definitions WHERE uid = ?)", req.GrantDefinitionID).
-			For("UPDATE").
-			Scan(ctx); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrGrantDefinitionNotFound
-			}
-
-			return fmt.Errorf("select definition: %w", err)
+		def, err := lockLiveRequestDefinition(ctx, tx, req)
+		if err != nil {
+			return err
 		}
 
 		if !def.IsActive {
 			return ErrDefinitionInactive
 		}
 
-		// The window is stamped from the *store's* clock, never this process's.
-		// GetActiveGrant admits a session with `starts_at <= NOW()`, evaluated
-		// by PostgreSQL, so a window opened from time.Now() on a process
-		// running ahead of its store leaves the grant approved but refused by
-		// every proxy until the skew elapses. Inside the transaction NOW() is
-		// the transaction's start, which is at or before every later
-		// statement's — so the window is already open the moment anybody can
-		// see the row.
-		issuedAt, err := dbNow(ctx, tx)
+		grant, err = materializeGrantRequest(ctx, tx, req, def, nil, requesterID)
 		if err != nil {
 			return err
 		}
 
-		newGrant := BuildGrantFromDefinition(def, req.UserID, req.DatabaseID, grantedBy, issuedAt)
-
-		// Bind the grant to whichever of the definition's server groups holds
-		// the target database, inside the same transaction that issues it, so
-		// the binding is decided against the fleet the approval saw.
-		serverGroupUID, err := resolveServerGroupBinding(ctx, tx, def, req.DatabaseID)
-		if err != nil {
-			return err
-		}
-
-		newGrant.ServerGroupUID = serverGroupUID
-
-		if _, err := tx.NewInsert().Model(newGrant).Returning("*").Exec(ctx); err != nil {
-			return fmt.Errorf("create grant: %w", err)
-		}
-
-		req.Status = GrantRequestApproved
-		// Same clock as the window, so the decision cannot read as having
-		// happened after the access it granted began.
-		req.DecidedAt = &issuedAt
-		req.DecidedBy = decidedBy
-		req.ResultingGrantID = &newGrant.UID
-		// The live definition is already in hand here — it is the one the
-		// grant was just materialized from — so the response carries it
-		// without a second round trip.
-		req.Definition = def
-
-		if _, err := tx.NewUpdate().Model(req).
-			Column("status", "decided_at", "decided_by", "resulting_grant_id").
-			Where("uid = ?", uid).
-			Exec(ctx); err != nil {
-			return fmt.Errorf("update request: %w", err)
-		}
-
-		grant = newGrant
 		request = req
 
 		return nil
@@ -363,6 +299,114 @@ func (s *Store) approveGrantRequestTx(
 	}
 
 	return grant, request, nil
+}
+
+// lockPendingGrantRequest reads a request FOR UPDATE and refuses anything
+// that is not pending. The row lock is what serializes concurrent approvers.
+func lockPendingGrantRequest(ctx context.Context, tx bun.IDB, uid uuid.UUID) (*GrantRequest, error) {
+	req := new(GrantRequest)
+	if err := tx.NewSelect().Model(req).Where("uid = ?", uid).For("UPDATE").Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrGrantRequestNotFound
+		}
+
+		return nil, fmt.Errorf("select request: %w", err)
+	}
+
+	if req.Status != GrantRequestPending {
+		return nil, ErrInvalidTransition
+	}
+
+	return req, nil
+}
+
+// lockLiveRequestDefinition reads the *live* version of the request's
+// definition lineage FOR UPDATE.
+//
+// Materialize from the live version, not from whatever version the request
+// happened to be filed against. A definition edited while a request sat
+// pending was edited precisely so that what gets issued from here on changes;
+// approving would otherwise hand out the superseded shape — the exact
+// "operator tightened the policy and it didn't take" surprise this model
+// exists to remove. The grant then pins the version it was really issued
+// from, so nothing changes under it afterwards.
+func lockLiveRequestDefinition(ctx context.Context, tx bun.IDB, req *GrantRequest) (*GrantDefinition, error) {
+	def := new(GrantDefinition)
+	if err := tx.NewSelect().Model(def).
+		Where("archived_at IS NULL").
+		Where("lineage_uid = (SELECT lineage_uid FROM grant_definitions WHERE uid = ?)", req.GrantDefinitionID).
+		For("UPDATE").
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrGrantDefinitionNotFound
+		}
+
+		return nil, fmt.Errorf("select definition: %w", err)
+	}
+
+	return def, nil
+}
+
+// materializeGrantRequest issues the grant a pending request asks for and
+// flips the request to approved, inside the caller's transaction. decidedBy
+// is nil for an automatic approval (no human made the call); grantedBy is
+// always a real UID since access_grants.granted_by is NOT NULL.
+func materializeGrantRequest(
+	ctx context.Context,
+	tx bun.IDB,
+	req *GrantRequest,
+	def *GrantDefinition,
+	decidedBy *uuid.UUID,
+	grantedBy uuid.UUID,
+) (*Grant, error) {
+	// The window is stamped from the *store's* clock, never this process's.
+	// GetActiveGrant admits a session with `starts_at <= NOW()`, evaluated
+	// by PostgreSQL, so a window opened from time.Now() on a process
+	// running ahead of its store leaves the grant approved but refused by
+	// every proxy until the skew elapses. Inside the transaction NOW() is
+	// the transaction's start, which is at or before every later
+	// statement's — so the window is already open the moment anybody can
+	// see the row.
+	issuedAt, err := dbNow(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
+	newGrant := BuildGrantFromDefinition(def, req.UserID, req.DatabaseID, grantedBy, issuedAt)
+
+	// Bind the grant to whichever of the definition's server groups holds
+	// the target database, inside the same transaction that issues it, so
+	// the binding is decided against the fleet the approval saw.
+	serverGroupUID, err := resolveServerGroupBinding(ctx, tx, def, req.DatabaseID)
+	if err != nil {
+		return nil, err
+	}
+
+	newGrant.ServerGroupUID = serverGroupUID
+
+	if _, err := tx.NewInsert().Model(newGrant).Returning("*").Exec(ctx); err != nil {
+		return nil, fmt.Errorf("create grant: %w", err)
+	}
+
+	req.Status = GrantRequestApproved
+	// Same clock as the window, so the decision cannot read as having
+	// happened after the access it granted began.
+	req.DecidedAt = &issuedAt
+	req.DecidedBy = decidedBy
+	req.ResultingGrantID = &newGrant.UID
+	// The live definition is already in hand here — it is the one the
+	// grant was just materialized from — so the response carries it
+	// without a second round trip.
+	req.Definition = def
+
+	if _, err := tx.NewUpdate().Model(req).
+		Column("status", "decided_at", "decided_by", "resulting_grant_id").
+		Where("uid = ?", req.UID).
+		Exec(ctx); err != nil {
+		return nil, fmt.Errorf("update request: %w", err)
+	}
+
+	return newGrant, nil
 }
 
 // DenyGrantRequest atomically transitions pending → denied with an
@@ -567,7 +611,7 @@ func (s *Store) transition(
 		return nil, err
 	}
 
-	if err := s.attachRequestDefinitions(ctx, []*GrantRequest{updated}); err != nil {
+	if err := s.attachRequestDetails(ctx, []*GrantRequest{updated}); err != nil {
 		return nil, err
 	}
 
