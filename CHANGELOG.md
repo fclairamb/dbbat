@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.39.0](https://github.com/fclairamb/dbbat/compare/v0.38.0...v0.39.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **grants:** when a server and one of its server groups both name access approvers, a grant request now needs one approval from each level before the grant is issued (the server's list used to replace the group's). Instances with zero or one approver level per server behave as before ([#611](https://github.com/fclairamb/dbbat/issues/611))
+
+### Features
+
+* **grants:** two-level access approval (server and server group): a partially approved request stays pending and shows each level's state in the new Approvals column; an approver records every level they belong to, an admin covers all outstanding levels, and one denial at any level denies the request. Editing approver lists or group membership re-resolves pending requests, with a preview and confirmation on the edit pages. Slack shows one line per level and pings the remaining approvers after a partial approval ([#611](https://github.com/fclairamb/dbbat/issues/611)) ([2c24c67](https://github.com/fclairamb/dbbat/commit/2c24c676876064c8c8a96f7bf8ffdfe6396c10ee))
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.38.0, github.com/parquet-go/parquet-go to v0.34.0 and golang.org/x/crypto to v0.62.0 ([#606](https://github.com/fclairamb/dbbat/issues/606), [#608](https://github.com/fclairamb/dbbat/issues/608), [#609](https://github.com/fclairamb/dbbat/issues/609)) ([8092493](https://github.com/fclairamb/dbbat/commit/8092493eb0c90e97ff2edfc17c31567df3502438), [791b5b9](https://github.com/fclairamb/dbbat/commit/791b5b9e456cdc3c5bad4801444e1c7ddff83b5d), [f524bca](https://github.com/fclairamb/dbbat/commit/f524bca01e130226bff34b71d15f8e2c6a9f0a60))
+
 ## [0.38.0](https://github.com/fclairamb/dbbat/compare/v0.37.4...v0.38.0) (2026-12-16)
 
 
