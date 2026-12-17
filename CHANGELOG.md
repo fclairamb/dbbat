@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.39.0](https://github.com/fclairamb/dbbat/compare/v0.38.0...v0.39.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **grants:** two-level access approval (server and server group) ([#611](https://github.com/fclairamb/dbbat/issues/611))
+
+### Features
+
+* **grants:** two-level access approval (server and server group) ([#611](https://github.com/fclairamb/dbbat/issues/611)) ([2c24c67](https://github.com/fclairamb/dbbat/commit/2c24c676876064c8c8a96f7bf8ffdfe6396c10ee))
+
+
+### Bug Fixes
+
+* **deps:** update kubernetes monorepo to v0.38.0 ([#609](https://github.com/fclairamb/dbbat/issues/609)) ([f524bca](https://github.com/fclairamb/dbbat/commit/f524bca01e130226bff34b71d15f8e2c6a9f0a60))
+* **deps:** update module github.com/parquet-go/parquet-go to v0.34.0 ([#606](https://github.com/fclairamb/dbbat/issues/606)) ([8092493](https://github.com/fclairamb/dbbat/commit/8092493eb0c90e97ff2edfc17c31567df3502438))
+* **deps:** update module golang.org/x/crypto to v0.62.0 ([#608](https://github.com/fclairamb/dbbat/issues/608)) ([791b5b9](https://github.com/fclairamb/dbbat/commit/791b5b9e456cdc3c5bad4801444e1c7ddff83b5d))
+
 ## [0.38.0](https://github.com/fclairamb/dbbat/compare/v0.37.4...v0.38.0) (2026-12-16)
 
 
