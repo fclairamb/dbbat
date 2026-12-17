@@ -430,17 +430,21 @@ The same auth + grant + query-logging pipeline runs across all five protocols (`
   approve/deny **grant requests** for that database) and
   `query_approver_user_group_uids` (who may release **approval holds** on
   statements against it). Neither implies the other — an org wanting overlap
-  lists the same user group in both. Resolution is a fallback chain, in one
-  place (`store.ResolveServerApproverGroupsByServers`, of which the per-server
-  `store.ResolveServerApproverGroups` is a thin wrapper — a second, SQL-shaped
-  implementation of the chain is exactly the drift that would be an
-  authorization bug): for a grant request, the server's
-  list → the *union* of its server groups' lists → admins; for a hold, the
+  lists the same user group in both. Resolution lives in one place
+  (`store.ResolveServerApproverLevelsByServers`, flattened per kind by
+  `ServerApproverLevelsByServer.Flatten`; `store.ResolveServerApproverGroups*`
+  are thin wrappers — a second, SQL-shaped implementation is exactly the drift
+  that would be an authorization bug). A **grant request** has two levels, the
+  server's list and the *union* of its server groups' lists; every level that
+  names a group must approve (one row per level in `grant_request_approvals`,
+  `store.ApproveGrantRequestAs`), an admin covers all outstanding levels, and
+  no level required = admins. For a **hold**, a fallback chain: the
   definition's `approver_user_group_uids` (which wins outright when non-empty) →
   the server's → its groups' union → admins. Empty everywhere = admin-only =
   exactly the pre-feature behaviour. **Self-approval is refused on every path**,
   including both Slack transports. Each pending item reports `approver_role` for
-  the caller (`admin` / `definition_approver` / `server_approver` / empty) so the
+  the caller (`admin` / `definition_approver` / `server_approver` /
+  `server_group_approver` / empty) so the
   UI can say which hat they wear. The two listings
   (`GET /api/v1/grant-requests` for a non-admin, `GET /api/v1/queries/pending`)
   resolve the whole page in a fixed number of queries rather than walking the
@@ -450,7 +454,11 @@ The same auth + grant + query-logging pipeline runs across all five protocols (`
   decide requests already filed and statements already parked. That is the
   **second** deliberate exception to the immutable-versioning rule, alongside
   live server-group membership above, and for the same reason: a departed lead's
-  replacement has to be effective now
+  replacement has to be effective now. Recorded level approvals survive edits;
+  an approver-list or membership edit that leaves a pending request with every
+  remaining level approved **completes** it in the same transaction (the
+  `...Completing` store functions; audit `via: approver_list_change`), and the
+  `references` endpoints preview which requests an edit would complete
 - **Definitions are immutably versioned**: an edit archives the current row
   (`archived_at`) and inserts a successor sharing its `lineage_uid`, so a live
   grant's behaviour never changes under it — *except* for the scope it inherits

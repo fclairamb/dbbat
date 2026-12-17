@@ -89,6 +89,16 @@ func (s *Store) ListServerGroups(ctx context.Context) ([]ServerGroup, error) {
 // itself back. They take effect immediately for every decision — see
 // ResolveServerApproverGroups.
 func (s *Store) UpdateServerGroup(ctx context.Context, group *ServerGroup) error {
+	_, err := s.UpdateServerGroupCompleting(ctx, group)
+
+	return err
+}
+
+// UpdateServerGroupCompleting is UpdateServerGroup returning the pending grant
+// requests the edit completed: an access approver list emptied while a member
+// server's request waited only on this group's level leaves that request fully
+// approved, and the same transaction issues its grant.
+func (s *Store) UpdateServerGroupCompleting(ctx context.Context, group *ServerGroup) ([]CompletedGrantRequest, error) {
 	if group.AccessApproverUserGroupUIDs == nil {
 		group.AccessApproverUserGroupUIDs = []uuid.UUID{}
 	}
@@ -97,24 +107,40 @@ func (s *Store) UpdateServerGroup(ctx context.Context, group *ServerGroup) error
 		group.QueryApproverUserGroupUIDs = []uuid.UUID{}
 	}
 
-	res, err := s.db.NewUpdate().
-		Model(group).
-		Column("name", "description", "access_approver_user_group_uids", "query_approver_user_group_uids").
-		Where("uid = ?", group.UID).
-		Exec(ctx)
-	if err != nil {
-		if isUniqueViolation(err, "server_groups_name_uniq") {
-			return ErrServerGroupDuplicate
+	var completed []CompletedGrantRequest
+
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		res, err := tx.NewUpdate().
+			Model(group).
+			Column("name", "description", "access_approver_user_group_uids", "query_approver_user_group_uids").
+			Where("uid = ?", group.UID).
+			Exec(ctx)
+		if err != nil {
+			if isUniqueViolation(err, "server_groups_name_uniq") {
+				return ErrServerGroupDuplicate
+			}
+
+			return fmt.Errorf("update server group: %w", err)
 		}
 
-		return fmt.Errorf("update server group: %w", err)
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return ErrServerGroupNotFound
+		}
+
+		members, err := groupMemberUIDs(ctx, tx, group.UID)
+		if err != nil {
+			return err
+		}
+
+		completed, err = completeFullyApprovedRequests(ctx, tx, members, true)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	if rows, _ := res.RowsAffected(); rows == 0 {
-		return ErrServerGroupNotFound
-	}
-
-	return nil
+	return completed, nil
 }
 
 // DeleteServerGroup hard-deletes a server group. Memberships cascade away, and
@@ -124,7 +150,40 @@ func (s *Store) UpdateServerGroup(ctx context.Context, group *ServerGroup) error
 // group keeps the dangling uid and therefore matches no database (fail closed)
 // until an admin edits it.
 func (s *Store) DeleteServerGroup(ctx context.Context, uid uuid.UUID) error {
-	res, err := s.db.NewDelete().
+	_, err := s.DeleteServerGroupCompleting(ctx, uid)
+
+	return err
+}
+
+// DeleteServerGroupCompleting is DeleteServerGroup returning the pending grant
+// requests the deletion completed (a former member's request that waited only
+// on this group's level).
+func (s *Store) DeleteServerGroupCompleting(ctx context.Context, uid uuid.UUID) ([]CompletedGrantRequest, error) {
+	var completed []CompletedGrantRequest
+
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		members, err := groupMemberUIDs(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
+
+		if err := deleteServerGroupTx(ctx, tx, uid); err != nil {
+			return err
+		}
+
+		completed, err = completeFullyApprovedRequests(ctx, tx, members, true)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return completed, nil
+}
+
+func deleteServerGroupTx(ctx context.Context, tx bun.IDB, uid uuid.UUID) error {
+	res, err := tx.NewDelete().
 		Model((*ServerGroup)(nil)).
 		Where("uid = ?", uid).
 		Exec(ctx)
@@ -141,37 +200,87 @@ func (s *Store) DeleteServerGroup(ctx context.Context, uid uuid.UUID) error {
 
 // AddServerToGroup adds a membership. Idempotent: re-adding is a no-op.
 func (s *Store) AddServerToGroup(ctx context.Context, groupUID, serverUID uuid.UUID) error {
-	_, err := s.db.NewInsert().
-		Model(&ServerGroupMember{GroupUID: groupUID, ServerUID: serverUID}).
-		On("CONFLICT (group_uid, server_uid) DO NOTHING").
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("add server to group: %w", err)
-	}
+	_, err := s.AddServerToGroupCompleting(ctx, groupUID, serverUID)
 
-	return nil
+	return err
+}
+
+// AddServerToGroupCompleting is AddServerToGroup returning the pending grant
+// requests the edit completed. Joining a group can only add a required level,
+// so this is normally empty; it runs the same check as every other edit so no
+// path can forget it.
+func (s *Store) AddServerToGroupCompleting(ctx context.Context, groupUID, serverUID uuid.UUID) ([]CompletedGrantRequest, error) {
+	return s.editMembershipCompleting(ctx, serverUID, func(ctx context.Context, tx bun.Tx) error {
+		_, err := tx.NewInsert().
+			Model(&ServerGroupMember{GroupUID: groupUID, ServerUID: serverUID}).
+			On("CONFLICT (group_uid, server_uid) DO NOTHING").
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("add server to group: %w", err)
+		}
+
+		return nil
+	})
 }
 
 // RemoveServerFromGroup drops a membership. Removing a non-membership is a
 // no-op rather than an error.
 func (s *Store) RemoveServerFromGroup(ctx context.Context, groupUID, serverUID uuid.UUID) error {
-	_, err := s.db.NewDelete().
-		Model((*ServerGroupMember)(nil)).
-		Where("group_uid = ?", groupUID).
-		Where("server_uid = ?", serverUID).
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("remove server from group: %w", err)
-	}
+	_, err := s.RemoveServerFromGroupCompleting(ctx, groupUID, serverUID)
 
-	return nil
+	return err
 }
 
-// ListServerGroupMemberUIDs returns the server UIDs belonging to a group.
-func (s *Store) ListServerGroupMemberUIDs(ctx context.Context, groupUID uuid.UUID) ([]uuid.UUID, error) {
+// RemoveServerFromGroupCompleting is RemoveServerFromGroup returning the
+// pending grant requests the edit completed: a request on that server that
+// waited only on the group level it just lost.
+func (s *Store) RemoveServerFromGroupCompleting(
+	ctx context.Context, groupUID, serverUID uuid.UUID,
+) ([]CompletedGrantRequest, error) {
+	return s.editMembershipCompleting(ctx, serverUID, func(ctx context.Context, tx bun.Tx) error {
+		_, err := tx.NewDelete().
+			Model((*ServerGroupMember)(nil)).
+			Where("group_uid = ?", groupUID).
+			Where("server_uid = ?", serverUID).
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("remove server from group: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// editMembershipCompleting runs one membership write and the completion check
+// for the server it touched, in one transaction.
+func (s *Store) editMembershipCompleting(
+	ctx context.Context, serverUID uuid.UUID, write func(ctx context.Context, tx bun.Tx) error,
+) ([]CompletedGrantRequest, error) {
+	var completed []CompletedGrantRequest
+
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+
+		var err error
+
+		completed, err = completeFullyApprovedRequests(ctx, tx, []uuid.UUID{serverUID}, true)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return completed, nil
+}
+
+// groupMemberUIDs lists a group's member servers against any bun handle.
+func groupMemberUIDs(ctx context.Context, db bun.IDB, groupUID uuid.UUID) ([]uuid.UUID, error) {
 	var uids []uuid.UUID
 
-	err := s.db.NewSelect().
+	err := db.NewSelect().
 		Model((*ServerGroupMember)(nil)).
 		Column("server_uid").
 		Where("group_uid = ?", groupUID).
@@ -185,6 +294,11 @@ func (s *Store) ListServerGroupMemberUIDs(ctx context.Context, groupUID uuid.UUI
 	}
 
 	return uids, nil
+}
+
+// ListServerGroupMemberUIDs returns the server UIDs belonging to a group.
+func (s *Store) ListServerGroupMemberUIDs(ctx context.Context, groupUID uuid.UUID) ([]uuid.UUID, error) {
+	return groupMemberUIDs(ctx, s.db, groupUID)
 }
 
 // ListServerGroupMemberUIDsByGroups is the batched form of
@@ -329,25 +443,58 @@ func (s *Store) ListServerGroupsForServer(ctx context.Context, serverUID uuid.UU
 // set of servers, in one transaction so the group is never transiently empty
 // (an empty group is a real access-control state, not a transient one).
 func (s *Store) SetServerGroupMembers(ctx context.Context, groupUID uuid.UUID, serverUIDs []uuid.UUID) error {
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewDelete().
-			Model((*ServerGroupMember)(nil)).
-			Where("group_uid = ?", groupUID).
-			Exec(ctx); err != nil {
-			return fmt.Errorf("set server group members (clear): %w", err)
+	_, err := s.SetServerGroupMembersCompleting(ctx, groupUID, serverUIDs)
+
+	return err
+}
+
+// SetServerGroupMembersCompleting is SetServerGroupMembers returning the
+// pending grant requests the edit completed, on the servers that left or
+// joined the group.
+func (s *Store) SetServerGroupMembersCompleting(
+	ctx context.Context, groupUID uuid.UUID, serverUIDs []uuid.UUID,
+) ([]CompletedGrantRequest, error) {
+	var completed []CompletedGrantRequest
+
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		before, err := groupMemberUIDs(ctx, tx, groupUID)
+		if err != nil {
+			return err
 		}
 
-		for _, serverUID := range serverUIDs {
-			if _, err := tx.NewInsert().
-				Model(&ServerGroupMember{GroupUID: groupUID, ServerUID: serverUID}).
-				On("CONFLICT (group_uid, server_uid) DO NOTHING").
-				Exec(ctx); err != nil {
-				return fmt.Errorf("set server group members (insert): %w", err)
-			}
+		if err := setServerGroupMembersTx(ctx, tx, groupUID, serverUIDs); err != nil {
+			return err
 		}
 
-		return nil
+		completed, err = completeFullyApprovedRequests(ctx, tx, append(before, serverUIDs...), true)
+
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	return completed, nil
+}
+
+func setServerGroupMembersTx(ctx context.Context, tx bun.IDB, groupUID uuid.UUID, serverUIDs []uuid.UUID) error {
+	if _, err := tx.NewDelete().
+		Model((*ServerGroupMember)(nil)).
+		Where("group_uid = ?", groupUID).
+		Exec(ctx); err != nil {
+		return fmt.Errorf("set server group members (clear): %w", err)
+	}
+
+	for _, serverUID := range serverUIDs {
+		if _, err := tx.NewInsert().
+			Model(&ServerGroupMember{GroupUID: groupUID, ServerUID: serverUID}).
+			On("CONFLICT (group_uid, server_uid) DO NOTHING").
+			Exec(ctx); err != nil {
+			return fmt.Errorf("set server group members (insert): %w", err)
+		}
+	}
+
+	return nil
 }
 
 // CountActiveGrantsForServerGroup reports how many currently-authorizing

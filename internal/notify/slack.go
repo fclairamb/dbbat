@@ -36,7 +36,24 @@ const (
 	GrantActionApproved  GrantAction = "approved"
 	GrantActionDenied    GrantAction = "denied"
 	GrantActionCancelled GrantAction = "cancelled" //nolint:misspell // matches DB lifecycle value
+	// GrantActionLevelApproved is a partial approval: one level approved,
+	// another still outstanding. The request is still pending.
+	GrantActionLevelApproved GrantAction = "level_approved"
 )
+
+// ApprovalLevelLine is one approval level of a request, rendered as one line
+// of the Slack message.
+type ApprovalLevelLine struct {
+	// Level is "server" or "server_group".
+	Level string
+	// ApproverGroupNames are the user groups that approve this level.
+	ApproverGroupNames []string
+	// ApproverSlackIDs are the linked Slack IDs of their members, mentioned
+	// while the level is waiting.
+	ApproverSlackIDs []string
+	// ApprovedBy names who approved the level; empty while it is waiting.
+	ApprovedBy string
+}
 
 // Slack interaction action IDs carried by the Approve / Deny / Withdraw
 // buttons. The inbound interaction handler matches on these; kept here so the
@@ -97,6 +114,9 @@ type GrantRequestEvent struct {
 	// DeciderSlackID is the decider's linked Slack user ID (set on decision
 	// events), used to @-mention them in the thread reply.
 	DeciderSlackID string
+	// Levels are the approval levels the request needs, one line each. Empty
+	// when no level names approvers (admins decide).
+	Levels []ApprovalLevelLine
 	// Interactive requests Approve / Deny buttons on the pending message.
 	// Only honored for GrantActionCreated; every other render (decision,
 	// cancel) rebuilds blocks without buttons so stale buttons disappear.
@@ -355,7 +375,111 @@ func (n *SlackNotifier) NotifyGrantRequest(ctx context.Context, ev GrantRequestE
 		if _, _, _, err := n.client.UpdateMessageContext(ctx, channel, ts, slack.MsgOptionBlocks(blocks...)); err != nil {
 			n.log.WarnContext(ctx, "slack update failed", slog.Any("error", err))
 		}
+
+		// A partial approval edits the message silently; the thread reply
+		// is what pings the approvers still needed.
+		if ev.Action == GrantActionLevelApproved {
+			n.PostThreadReply(ctx, channel, ts, LevelApprovedReplyText(ev))
+		}
 	}
+}
+
+// LevelApprovedReplyText is the thread reply after a partial approval: who
+// approved which level, and a mention of only the approvers still needed.
+func LevelApprovedReplyText(ev GrantRequestEvent) string {
+	who := "an approver"
+
+	switch {
+	case ev.DeciderSlackID != "":
+		who = "<@" + EscapeSlackText(ev.DeciderSlackID) + ">"
+	case ev.Decider != nil:
+		who = EscapeSlackText(userLabel(ev.Decider))
+	}
+
+	approved := make([]string, 0, len(ev.Levels))
+	waiting := make([]string, 0, len(ev.Levels))
+
+	for _, line := range ev.Levels {
+		if line.ApprovedBy != "" {
+			approved = append(approved, "*"+levelLabel(line.Level)+"*")
+
+			continue
+		}
+
+		mentions := make([]string, 0, len(line.ApproverSlackIDs))
+		for _, id := range line.ApproverSlackIDs {
+			mentions = append(mentions, slackMention(id, ""))
+		}
+
+		entry := levelLabel(line.Level) + " (" + EscapeSlackText(strings.Join(line.ApproverGroupNames, ", ")) + ")"
+		if len(mentions) > 0 {
+			entry += " " + strings.Join(mentions, ", ")
+		}
+
+		waiting = append(waiting, entry)
+	}
+
+	text := fmt.Sprintf("☑️ %s approved this request", who)
+	if len(approved) > 0 {
+		text += " for the " + strings.Join(approved, " and ") + " level"
+	}
+
+	text += "."
+
+	if len(waiting) > 0 {
+		text += " Still needed: " + strings.Join(waiting, "; ") + "."
+	}
+
+	return text
+}
+
+// levelLabel is the human name of an approval level.
+func levelLabel(level string) string {
+	if level == string(store.ApprovalLevelServerGroup) {
+		return "server group"
+	}
+
+	return "server"
+}
+
+// levelsText renders the *Approvals* block: one line per level, approved or
+// waiting. Waiting levels mention their approvers only while the request is
+// pending.
+func levelsText(ev GrantRequestEvent) string {
+	if len(ev.Levels) == 0 {
+		return ""
+	}
+
+	pending := ev.Action == GrantActionCreated || ev.Action == GrantActionLevelApproved
+	lines := make([]string, 0, len(ev.Levels)+1)
+	lines = append(lines, "*Approvals* (one from each level):")
+
+	for _, line := range ev.Levels {
+		groups := EscapeSlackText(strings.Join(line.ApproverGroupNames, ", "))
+		entry := fmt.Sprintf("• %s (%s): ", strings.ToUpper(levelLabel(line.Level)[:1])+levelLabel(line.Level)[1:], groups)
+
+		switch {
+		case line.ApprovedBy != "":
+			entry += "✅ approved by " + EscapeSlackText(line.ApprovedBy)
+		case pending:
+			entry += "⏳ waiting"
+
+			mentions := make([]string, 0, len(line.ApproverSlackIDs))
+			for _, id := range line.ApproverSlackIDs {
+				mentions = append(mentions, slackMention(id, ""))
+			}
+
+			if len(mentions) > 0 {
+				entry += " — " + strings.Join(mentions, ", ")
+			}
+		default:
+			entry += "—"
+		}
+
+		lines = append(lines, entry)
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func (n *SlackNotifier) persistMessage(ctx context.Context, uid uuid.UUID, channel, ts string) {
@@ -492,7 +616,14 @@ func buildBlocks(ev GrantRequestEvent, publicURL string) []slack.Block {
 		slack.NewTextBlockObject("mrkdwn", mainSectionText(ev), false, false), nil, nil,
 	))
 
-	if ev.Action == GrantActionCreated && ev.Interactive {
+	if levels := levelsText(ev); levels != "" {
+		blocks = append(blocks, slack.NewSectionBlock(
+			slack.NewTextBlockObject("mrkdwn", levels, false, false), nil, nil,
+		))
+	}
+
+	// A partially approved request is still pending: its buttons stay.
+	if (ev.Action == GrantActionCreated || ev.Action == GrantActionLevelApproved) && ev.Interactive {
 		blocks = append(blocks, actionsBlock(ev.Request.UID.String()))
 	}
 
@@ -525,7 +656,7 @@ func mainSectionText(ev GrantRequestEvent) string {
 		dbName, defName, durationText, statusLabel(ev),
 	)
 
-	if ev.Action != GrantActionCreated && ev.Decider != nil {
+	if ev.Action != GrantActionCreated && ev.Action != GrantActionLevelApproved && ev.Decider != nil {
 		mainText += fmt.Sprintf("\n*%s by*: %s",
 			strings.Title(string(ev.Action)), //nolint:staticcheck // titlecase short verb is fine here
 			EscapeSlackText(userLabel(ev.Decider)),
@@ -566,6 +697,11 @@ func mentionLine(ev GrantRequestEvent) string {
 	}
 
 	line := fmt.Sprintf("%s requested access on *%s* with *%s*.", requester, dbName, defName)
+
+	// With approval levels, each level line mentions its own approvers.
+	if len(ev.Levels) > 0 {
+		return line + " It needs one approval from each level below."
+	}
 
 	if len(ev.ApproverSlackIDs) > 0 {
 		mentions := make([]string, 0, len(ev.ApproverSlackIDs))
@@ -660,7 +796,7 @@ func statusEmoji(ev GrantRequestEvent) string {
 	switch {
 	case isAutoApproved(ev):
 		return "⚡"
-	case ev.Action == GrantActionCreated:
+	case ev.Action == GrantActionCreated, ev.Action == GrantActionLevelApproved:
 		return "🔐"
 	case ev.Action == GrantActionApproved:
 		return "✅"
@@ -681,6 +817,8 @@ func statusLabel(ev GrantRequestEvent) string {
 	switch ev.Action {
 	case GrantActionCreated:
 		return "pending"
+	case GrantActionLevelApproved:
+		return "pending (partially approved)"
 	case GrantActionApproved:
 		return "approved"
 	case GrantActionDenied:

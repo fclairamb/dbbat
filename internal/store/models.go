@@ -1494,6 +1494,49 @@ type GrantRequest struct {
 	// A grant is the opposite case and keeps the opposite rule: it pins the
 	// exact version it was issued from (see AccessGrant.Definition).
 	Definition *GrantDefinition `bun:"-" json:"definition,omitempty"`
+
+	// Approvals are the per-level approvals recorded so far, attached by the
+	// store on every read path (see Store.attachRequestApprovals). They are
+	// facts: an approver-list edit never rewrites them. The API turns them into
+	// the request's approval_levels; the raw rows are not serialized.
+	Approvals []GrantRequestApproval `bun:"-" json:"-"`
+}
+
+// ApprovalLevel names one of the two levels that may each have to approve a
+// grant request: the target server's own access approvers, and the union of
+// the access approvers of the server groups holding it.
+type ApprovalLevel string
+
+const (
+	// ApprovalLevelServer is the server's own access_approver_user_group_uids.
+	ApprovalLevelServer ApprovalLevel = "server"
+	// ApprovalLevelServerGroup is the union of access_approver_user_group_uids
+	// over every server group the server currently belongs to. Several groups
+	// are one level: one approval from the union satisfies it.
+	ApprovalLevelServerGroup ApprovalLevel = "server_group"
+)
+
+// ApprovalLevels lists the levels in display order. The levels themselves
+// are unordered: either may approve first.
+var ApprovalLevels = []ApprovalLevel{ApprovalLevelServer, ApprovalLevelServerGroup}
+
+// Approver roles recorded on a level approval: which hat the approver wore.
+const (
+	ApproverRoleAdmin               = "admin"
+	ApproverRoleServerApprover      = "server_approver"
+	ApproverRoleServerGroupApprover = "server_group_approver"
+)
+
+// GrantRequestApproval is one level's approval of a pending grant request.
+type GrantRequestApproval struct {
+	bun.BaseModel `bun:"table:grant_request_approvals,alias:gra"`
+
+	UID             uuid.UUID     `bun:"uid,pk,type:uuid,default:gen_random_uuid()" json:"uid"`
+	GrantRequestUID uuid.UUID     `bun:"grant_request_uid,notnull,type:uuid" json:"grant_request_uid"`
+	Level           ApprovalLevel `bun:"level,notnull" json:"level"`
+	ApprovedBy      uuid.UUID     `bun:"approved_by,notnull,type:uuid" json:"approved_by"`
+	ApproverRole    string        `bun:"approver_role,notnull" json:"approver_role"`
+	ApprovedAt      time.Time     `bun:"approved_at,notnull,default:current_timestamp" json:"approved_at"`
 }
 
 // GrantRequestFilter narrows ListGrantRequests queries.

@@ -528,27 +528,67 @@ func valueOrDefaultInt(ptr *int, def int) int {
 // ErrServerNameInvalid if a rename does not match the slug format, and ErrServerNameConflict if the new
 // name is already taken by a live row (servers_name_active_uq ignores soft-deleted ones).
 func (s *Store) UpdateServer(ctx context.Context, uid uuid.UUID, updates ServerUpdate, encryptionKey []byte) error {
+	_, err := s.UpdateServerCompleting(ctx, uid, updates, encryptionKey)
+
+	return err
+}
+
+// UpdateServerCompleting is UpdateServer returning the pending grant requests
+// the edit completed. Only an access approver list change can complete one
+// (a request that waited only on the server level it just emptied); the
+// check runs in the transaction that writes the change.
+func (s *Store) UpdateServerCompleting(
+	ctx context.Context, uid uuid.UUID, updates ServerUpdate, encryptionKey []byte,
+) ([]CompletedGrantRequest, error) {
 	// A rename goes through the exact check CreateServer applies — enforced
 	// here rather than only in the handler so every caller of the store is
 	// covered, and checked first so a bad name costs no round trip.
 	if updates.Name != nil && !IsValidServerName(*updates.Name) {
-		return ErrServerNameInvalid
+		return nil, ErrServerNameInvalid
 	}
 
 	// Security check: if host, port, or database name are being updated,
 	// verify the resulting configuration doesn't match the storage DSN
 	if err := s.checkStorageDSNConflict(ctx, uid, updates); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Validate a new via_uid (must reference an ssh row, no cycle through self).
 	if updates.ViaUID != nil {
 		if err := s.validateViaUID(ctx, uid, *updates.ViaUID); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	q := s.db.NewUpdate().
+	var completed []CompletedGrantRequest
+
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := s.writeServerUpdate(ctx, tx, uid, updates, encryptionKey); err != nil {
+			return err
+		}
+
+		if updates.AccessApproverUserGroupUIDs == nil {
+			return nil
+		}
+
+		var err error
+
+		completed, err = completeFullyApprovedRequests(ctx, tx, []uuid.UUID{uid}, true)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return completed, nil
+}
+
+// writeServerUpdate runs the UPDATE itself, inside the caller's transaction.
+func (s *Store) writeServerUpdate(
+	ctx context.Context, tx bun.IDB, uid uuid.UUID, updates ServerUpdate, encryptionKey []byte,
+) error {
+	q := tx.NewUpdate().
 		Model((*Server)(nil)).
 		Where("uid = ?", uid).
 		Set("updated_at = ?", time.Now())

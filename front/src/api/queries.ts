@@ -365,6 +365,8 @@ export function useUpdateDatabase(
       queryClient.invalidateQueries({ queryKey: ["ssh-servers"] });
       queryClient.invalidateQueries({ queryKey: ["tunnel-servers"] });
       queryClient.invalidateQueries({ queryKey: ["server-references", uid] });
+      // An access approver list change can complete pending requests.
+      queryClient.invalidateQueries({ queryKey: ["grant-requests"] });
       options?.onSuccess?.(test);
     },
     onError: options?.onError,
@@ -751,10 +753,61 @@ export function useUpdateServerGroup(options?: {
     onSuccess: (group) => {
       queryClient.invalidateQueries({ queryKey: ["server-groups"] });
       queryClient.invalidateQueries({ queryKey: ["grants"] });
+      // An approver-list or membership edit can complete pending requests.
+      queryClient.invalidateQueries({ queryKey: ["grant-requests"] });
       options?.onSuccess?.(group);
     },
     onError: options?.onError,
   });
+}
+
+/** A pending grant request an approver-list or membership edit would complete. */
+export type PendingGrantRequestCompletion =
+  components["schemas"]["PendingGrantRequestCompletion"];
+
+/**
+ * Asks the API which pending grant requests saving a server's access approver
+ * list would complete. Imperative, not a query: it is read once, on submit,
+ * against the list the operator is about to save.
+ */
+export async function previewServerApproverEdit(
+  uid: string,
+  accessApprovers: string[]
+): Promise<PendingGrantRequestCompletion[]> {
+  const response = await apiClient.GET("/servers/{uid}/references", {
+    params: {
+      path: { uid },
+      query: { access_approver_user_group_uids: accessApprovers.join(",") },
+    },
+  });
+  if (response.error) {
+    throw new Error(
+      response.error.message || "Failed to preview the approver edit"
+    );
+  }
+  return response.data?.would_complete_grant_requests ?? [];
+}
+
+/** The server-group counterpart of previewServerApproverEdit. */
+export async function previewServerGroupEdit(
+  uid: string,
+  edit: { accessApprovers: string[]; memberUids: string[] }
+): Promise<PendingGrantRequestCompletion[]> {
+  const response = await apiClient.GET("/server-groups/{uid}/references", {
+    params: {
+      path: { uid },
+      query: {
+        access_approver_user_group_uids: edit.accessApprovers.join(","),
+        member_uids: edit.memberUids.join(","),
+      },
+    },
+  });
+  if (response.error) {
+    throw new Error(
+      response.error.message || "Failed to preview the server group edit"
+    );
+  }
+  return response.data?.would_complete_grant_requests ?? [];
 }
 
 export function useDeleteServerGroup(options?: {
@@ -986,13 +1039,18 @@ export function useCreateGrantRequest(options?: {
 }
 
 export function useApproveGrantRequest(options?: {
-  onSuccess?: () => void;
+  /**
+   * Called with the request as the approve call left it: still `pending`
+   * after a partial approval (another level is outstanding), `approved` once
+   * the last level is recorded.
+   */
+  onSuccess?: (request?: GrantRequest) => void;
   onError?: (error: Error) => void;
 }) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (uid: string): Promise<void> => {
+    mutationFn: async (uid: string): Promise<GrantRequest | undefined> => {
       const response = await apiClient.POST(
         "/grant-requests/{uid}/approve",
         { params: { path: { uid } } }
@@ -1002,11 +1060,12 @@ export function useApproveGrantRequest(options?: {
           response.error.message || "Failed to approve grant request"
         );
       }
+      return response.data?.grant_request;
     },
-    onSuccess: () => {
+    onSuccess: (request) => {
       queryClient.invalidateQueries({ queryKey: ["grant-requests"] });
       queryClient.invalidateQueries({ queryKey: ["grants"] });
-      options?.onSuccess?.();
+      options?.onSuccess?.(request);
     },
     onError: options?.onError,
   });

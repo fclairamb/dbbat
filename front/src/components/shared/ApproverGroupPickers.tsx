@@ -10,9 +10,10 @@ import { useUserGroups } from "@/api";
  * on live statements. An organization wanting overlap picks the same user group
  * in both.
  *
- * One component for both surfaces so the copy — which is where the fallback
- * chain is actually explained to an operator — cannot drift between them. The
- * `scope` prop only changes which step of the chain the wording names.
+ * One component for both surfaces so the copy — which is where the two rules
+ * are explained to an operator (access: both levels required; query: a
+ * fallback chain) — cannot drift between them. The `scope` prop only changes
+ * which level the wording names.
  */
 export function ApproverGroupPickers({
   scope,
@@ -22,7 +23,7 @@ export function ApproverGroupPickers({
   onQueryChange,
   testIdPrefix,
 }: {
-  /** "server" names the group fallback below it; "group" names the override above it. */
+  /** "server" names the group level beside it; "group" names the server level. */
   scope: "server" | "group";
   accessSelected: string[];
   onAccessChange: (next: string[]) => void;
@@ -33,10 +34,12 @@ export function ApproverGroupPickers({
   const { data: userGroups = [] } = useUserGroups();
   const options = userGroups.map((g) => ({ value: g.uid, label: g.name }));
 
+  // Access approvers are two levels, both required when both name somebody:
+  // a grant request then needs one approval from each.
   const accessFallback =
     scope === "server"
-      ? "Empty falls back to the server groups this server belongs to, and then to admins alone."
-      : "A server that names its own access approvers overrides this. Empty leaves the decision to admins.";
+      ? "This list is required in addition to the access approvers of the server groups this server belongs to: when both name approvers, a request needs one approval from each. Empty on both leaves the decision to admins alone."
+      : "This list is required in addition to a member server's own access approvers: when both name approvers, a request needs one approval from each. Empty on both leaves the decision to admins.";
 
   const queryFallback =
     scope === "server"

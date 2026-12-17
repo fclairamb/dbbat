@@ -64,16 +64,18 @@ func (g *ServerGroup) ApproverUserGroupUIDs(kind ApproverKind) []uuid.UUID {
 // twice would guarantee the two drift, and a drift here is an authorization
 // bug.
 //
-// The chain, most specific first:
+// For ApproverKindQuery it is a fallback chain, most specific first:
 //
-//  1. the server's own list for this kind, when non-empty;
+//  1. the server's own list, when non-empty;
 //  2. otherwise the **union** of the lists on every server group the server
 //     currently belongs to — the same union rule a definition's multiple
 //     approver groups already follow;
 //  3. otherwise nothing, which every caller reads as "admins only".
 //
-// Levels do not union with each other: naming a group on the server is how an
-// operator overrides the group-level default for that one database.
+// For ApproverKindAccess the two levels are both required when both name
+// approvers (see ServerApproverLevels), so the flat answer is their union:
+// everybody who may act on the server's grant requests. Which level an
+// approval satisfies is decided in the approval transaction.
 //
 // Every read is live. Editing a list — or moving a server between groups —
 // changes who may decide immediately, including for grant requests already
@@ -141,23 +143,135 @@ func (r *serverApproverGroupRow) approverUserGroupUIDs(kind ApproverKind) []uuid
 	return group.ApproverUserGroupUIDs(kind)
 }
 
-// ResolveServerApproverGroupsByServers is the batched form of
-// ResolveServerApproverGroups, and — since that function is now a thin wrapper
-// over this one — the actual home of the chain documented there. There is still
-// one implementation; a listing simply asks it about every row at once.
+// ServerApproverLevels is one server's approver lists for one kind, kept
+// apart level by level: the server's own list, and the union of the lists of
+// every server group it currently belongs to.
+//
+// The two kinds read it differently. A query hold falls back (Fallback: the
+// server's list, else the groups' union). A grant request needs one approval
+// from every *required* level — a level being required when it names at least
+// one approver group (Required) — and the people who may act on it are the
+// approvers of any required level (Union).
+type ServerApproverLevels struct {
+	Server      []uuid.UUID
+	ServerGroup []uuid.UUID
+}
+
+// Groups returns the approver groups of one level.
+func (l ServerApproverLevels) Groups(level ApprovalLevel) []uuid.UUID {
+	if level == ApprovalLevelServer {
+		return l.Server
+	}
+
+	return l.ServerGroup
+}
+
+// Required lists the levels naming at least one approver group, in display
+// order. Empty means nobody but admins decides.
+func (l ServerApproverLevels) Required() []ApprovalLevel {
+	required := make([]ApprovalLevel, 0, len(ApprovalLevels))
+
+	for _, level := range ApprovalLevels {
+		if len(l.Groups(level)) > 0 {
+			required = append(required, level)
+		}
+	}
+
+	return required
+}
+
+// Union is every approver group of either level, de-duplicated, server level
+// first.
+func (l ServerApproverLevels) Union() []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(l.Server)+len(l.ServerGroup))
+	seen := make(map[uuid.UUID]struct{}, cap(out))
+
+	for _, list := range [][]uuid.UUID{l.Server, l.ServerGroup} {
+		for _, uid := range list {
+			if _, dup := seen[uid]; dup {
+				continue
+			}
+
+			seen[uid] = struct{}{}
+			out = append(out, uid)
+		}
+	}
+
+	return out
+}
+
+// Fallback is the query-hold chain: the server's own list when non-empty,
+// otherwise the groups' union.
+func (l ServerApproverLevels) Fallback() []uuid.UUID {
+	if len(l.Server) > 0 {
+		return copyUUIDs(l.Server)
+	}
+
+	return copyUUIDs(l.ServerGroup)
+}
+
+// LevelsFor lists the required levels a user holding userGroupUIDs is an
+// approver of. Admin-ness is the caller's business.
+func (l ServerApproverLevels) LevelsFor(userGroupUIDs []uuid.UUID) []ApprovalLevel {
+	out := make([]ApprovalLevel, 0, len(ApprovalLevels))
+
+	if len(userGroupUIDs) == 0 {
+		return out
+	}
+
+	for _, level := range l.Required() {
+		if intersectsUUIDs(l.Groups(level), userGroupUIDs) {
+			out = append(out, level)
+		}
+	}
+
+	return out
+}
+
+// ServerApproverLevelsByServer is a leveled answer for a set of servers,
+// keyed by server uid. A server that does not exist is absent, and an absent
+// key reads as the zero value: nobody but admins.
+type ServerApproverLevelsByServer map[uuid.UUID]ServerApproverLevels
+
+// ResolveServerApproverLevelsByServers resolves, for every server, its own
+// approver list and its groups' union, kept apart. It is the one lookup behind
+// every approver decision: ResolveServerApproverGroupsByServers flattens its
+// answer, and the grant-request approval transaction reads it level by level.
+func (s *Store) ResolveServerApproverLevelsByServers(
+	ctx context.Context, serverUIDs []uuid.UUID, kind ApproverKind,
+) (ServerApproverLevelsByServer, error) {
+	return resolveServerApproverLevels(ctx, s.db, serverUIDs, kind)
+}
+
+// ResolveServerApproverLevels is the one-server form. A server that does not
+// exist is ErrServerNotFound.
+func (s *Store) ResolveServerApproverLevels(
+	ctx context.Context, serverUID uuid.UUID, kind ApproverKind,
+) (ServerApproverLevels, error) {
+	resolved, err := resolveServerApproverLevels(ctx, s.db, []uuid.UUID{serverUID}, kind)
+	if err != nil {
+		return ServerApproverLevels{}, err
+	}
+
+	levels, found := resolved[serverUID]
+	if !found {
+		return ServerApproverLevels{}, ErrServerNotFound
+	}
+
+	return levels, nil
+}
+
+// resolveServerApproverLevels is the implementation, against any bun.IDB so
+// the approval transaction resolves the levels it decides on inside itself.
 //
 // Cost is two queries whatever the number of servers: one for the server rows
 // and their own lists, one joining server_group_members to server_groups for
-// the group-level fallback. That is what keeps a delegated approver's pending
-// page from firing two round trips per row.
-//
-// Liveness is unchanged: both reads happen now, so the answer reflects the
-// approver lists and the group membership as they stand at this instant, not as
-// they stood when the request was filed or the statement parked.
-func (s *Store) ResolveServerApproverGroupsByServers(
-	ctx context.Context, serverUIDs []uuid.UUID, kind ApproverKind,
-) (ServerApprovers, error) {
-	resolved := make(ServerApprovers, len(serverUIDs))
+// the group level. Both reads happen now: the answer reflects the approver
+// lists and the group membership as they stand at this instant.
+func resolveServerApproverLevels(
+	ctx context.Context, db bun.IDB, serverUIDs []uuid.UUID, kind ApproverKind,
+) (ServerApproverLevelsByServer, error) {
+	resolved := make(ServerApproverLevelsByServer, len(serverUIDs))
 
 	if len(serverUIDs) == 0 {
 		return resolved, nil
@@ -165,7 +279,7 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 
 	var servers []Server
 
-	err := s.db.NewSelect().
+	err := db.NewSelect().
 		Model(&servers).
 		Column("uid", "access_approver_user_group_uids", "query_approver_user_group_uids").
 		Where("uid IN (?)", bun.List(serverUIDs)).
@@ -174,47 +288,40 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 		return nil, fmt.Errorf("resolve server approver groups (servers): %w", err)
 	}
 
-	// Level 1: a server naming its own approvers overrides the group level
-	// outright. Everything else starts empty and may be filled by level 2.
-	needGroups := make([]uuid.UUID, 0, len(servers))
-
-	for i := range servers {
-		if own := servers[i].ApproverUserGroupUIDs(kind); len(own) > 0 {
-			resolved[servers[i].UID] = copyUUIDs(own)
-
-			continue
-		}
-
-		resolved[servers[i].UID] = make([]uuid.UUID, 0)
-		needGroups = append(needGroups, servers[i].UID)
-	}
-
-	if len(needGroups) == 0 {
+	if len(servers) == 0 {
 		return resolved, nil
 	}
 
-	// Level 2: the union of the lists on every group the server belongs to,
-	// ordered by group name so the union reads the same way the per-server
-	// path (which ordered its groups by name) always did.
+	found := make([]uuid.UUID, 0, len(servers))
+
+	for i := range servers {
+		resolved[servers[i].UID] = ServerApproverLevels{
+			Server:      copyUUIDs(servers[i].ApproverUserGroupUIDs(kind)),
+			ServerGroup: make([]uuid.UUID, 0),
+		}
+
+		found = append(found, servers[i].UID)
+	}
+
+	// The group level: the union of the lists on every group the server
+	// belongs to, ordered by group name so the union always reads the same way.
 	var rows []serverApproverGroupRow
 
-	err = s.db.NewSelect().
+	err = db.NewSelect().
 		Model(&rows).
 		ColumnExpr("sgm.server_uid").
 		ColumnExpr("sg.access_approver_user_group_uids").
 		ColumnExpr("sg.query_approver_user_group_uids").
 		Join("JOIN server_groups AS sg ON sg.uid = sgm.group_uid").
-		Where("sgm.server_uid IN (?)", bun.List(needGroups)).
+		Where("sgm.server_uid IN (?)", bun.List(found)).
 		Order("sg.name ASC").
 		Scan(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve server approver groups (groups): %w", err)
 	}
 
-	// Only servers in needGroups may be filled from here — a server that named
-	// its own approvers was excluded from the query, and level 1 wins outright.
-	seen := make(map[uuid.UUID]map[uuid.UUID]struct{}, len(needGroups))
-	for _, uid := range needGroups {
+	seen := make(map[uuid.UUID]map[uuid.UUID]struct{}, len(found))
+	for _, uid := range found {
 		seen[uid] = make(map[uuid.UUID]struct{})
 	}
 
@@ -226,7 +333,7 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 			continue
 		}
 
-		union := resolved[serverUID]
+		levels := resolved[serverUID]
 
 		for _, uid := range rows[i].approverUserGroupUIDs(kind) {
 			if _, dup := dedup[uid]; dup {
@@ -234,13 +341,53 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 			}
 
 			dedup[uid] = struct{}{}
-			union = append(union, uid)
+			levels.ServerGroup = append(levels.ServerGroup, uid)
 		}
 
-		resolved[serverUID] = union
+		resolved[serverUID] = levels
 	}
 
 	return resolved, nil
+}
+
+// ResolveServerApproverGroupsByServers is the batched form of
+// ResolveServerApproverGroups: the flat "who may act on this server" answer,
+// built on the leveled resolution so there is still one implementation of
+// the lookup.
+//
+//   - ApproverKindQuery keeps the fallback chain: the server's list, else the
+//     union of its groups' lists, else nobody (admins).
+//   - ApproverKindAccess is the union of both levels: when both name approvers,
+//     a grant request needs one approval from each, so the approvers of either
+//     may act on it (list it, be notified, approve their own level, deny).
+func (s *Store) ResolveServerApproverGroupsByServers(
+	ctx context.Context, serverUIDs []uuid.UUID, kind ApproverKind,
+) (ServerApprovers, error) {
+	levels, err := resolveServerApproverLevels(ctx, s.db, serverUIDs, kind)
+	if err != nil {
+		return nil, err
+	}
+
+	return levels.Flatten(kind), nil
+}
+
+// Flatten turns a leveled answer into the flat "who may act on this server"
+// one: the union of both levels for ApproverKindAccess, the fallback chain for
+// ApproverKindQuery.
+func (b ServerApproverLevelsByServer) Flatten(kind ApproverKind) ServerApprovers {
+	resolved := make(ServerApprovers, len(b))
+
+	for uid, l := range b {
+		if kind == ApproverKindAccess {
+			resolved[uid] = l.Union()
+
+			continue
+		}
+
+		resolved[uid] = l.Fallback()
+	}
+
+	return resolved
 }
 
 // MayApproveForServer reports whether a user holding userGroupUIDs is named,

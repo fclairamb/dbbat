@@ -81,23 +81,21 @@ Requests carry one of: `pending`, `approved`, `denied`, `cancelled`, `expired`.
 
 ### Who Decides
 
-Approval is **not admin-only**. Every admin decides everything, and in addition each server names the user groups allowed to decide requests targeting *it*:
+Approval is **not admin-only**. Every admin decides everything, and in addition a request can need the approval of two **levels**:
 
-```
-target server's access_approver_user_group_uids
-        │  (empty?)
-        ▼
-union of the access_approver_user_group_uids of the
-server groups that server currently belongs to
-        │  (still empty?)
-        ▼
-admins only
-```
+| Level | Approvers |
+|---|---|
+| **Server** | the target server's `access_approver_user_group_uids` |
+| **Server group** | the union of `access_approver_user_group_uids` over every server group that currently holds the server |
 
-Set neither and nothing changes: only admins decide, exactly as before. Set the list on one server and you have delegated that server's access requests — say, to the ops group that owns it — without handing anyone the admin role. Set it on a server group instead and it covers every member server that names no approvers of its own; a server naming its own overrides the group's rather than adding to it, and several groups holding the same server union their lists.
+A level is required when it names at least one user group. When both are required, the request needs **one approval from each**: the first approver records their level and the request stays `pending`; the grant is issued only when the second level approves. When only one level names approvers, one approval from it is enough. When neither does, only admins decide, exactly as before.
+
+An admin's approval covers every level still outstanding, in one step. A user who belongs to both levels' groups approves both in one click. A denial from any approver of any level ends the request, whatever was already approved.
+
+Set the list on one server and you have delegated that server's access requests — say, to the application team that owns it — without handing anyone the admin role. Set it on a server group too — say, to the ops team that runs the whole cluster — and both teams must agree. Several groups holding the same server union their lists into the one server-group level.
 
 ```bash
-# The ops group decides requests for this server, alongside admins.
+# The app group must approve requests for this server (alongside any server-group level).
 curl -X PUT http://localhost:4200/api/v1/servers/$DB_UID \
   -H "Authorization: Bearer $DBBAT_API_KEY" \
   -H "Content-Type: application/json" \
@@ -107,14 +105,14 @@ curl -X PUT http://localhost:4200/api/v1/servers/$DB_UID \
 Three things are worth knowing before you rely on it:
 
 - **Nobody approves their own request.** A named access approver filing their own request gets a `403` on it, whatever list they appear in. (Admins keep their long-standing ability to self-approve, since `POST /api/v1/grants` already lets them issue the same access directly — refusing them here would be a formality, not a control.)
-- **Resolution is live.** The lists are read when a decision is made, not copied onto the request when it is filed, so editing one immediately changes who may decide requests already waiting. That is on purpose: a departing lead's replacement should not have to wait for anything.
+- **Resolution is live.** The lists are read when a decision is made, not copied onto the request when it is filed, so editing one immediately changes who may decide requests already waiting. That is on purpose: a departing lead's replacement should not have to wait for anything. An approval already recorded stays recorded, so adding a level to a server asks waiting requests for one more approval, and removing the last outstanding level (emptying a list, or moving the server out of its group) **completes** the requests whose remaining levels were all approved: the grant is issued at once, `decided_by` is the last recorded approver, and the audit entry carries `"via": "approver_list_change"`. The server and server-group forms list the requests an edit would complete and ask you to confirm first (`GET /servers/{uid}/references?access_approver_user_group_uids=…` and `GET /server-groups/{uid}/references` preview it over the API).
 - **This approver kind covers access only.** A *query* approver — the person who releases a pattern-triggered approval hold on a live statement — is configured separately in `query_approver_user_group_uids`, and neither role implies the other. See [Access Control](/docs/features/access-control#approvers-on-servers-and-server-groups).
 
-Each row of `GET /api/v1/grant-requests` reports `approver_role` for the calling user — `admin`, `server_approver`, or empty — and the UI shows it as a "you decide as" badge, so a delegated approver can see why the buttons are there on one row and not the next.
+Each row of `GET /api/v1/grant-requests` reports `approver_role` for the calling user — `admin`, `server_approver`, `server_group_approver`, or empty — and the UI shows it as a "you decide as" badge, so a delegated approver can see why the buttons are there on one row and not the next. Each row also carries `approval_levels`: one entry per required level, with its approver groups and, once approved, who approved it and when. The page shows them in an **Approvals** column, and an approver whose level is already recorded sees "Waiting for" and the groups still to approve instead of the Approve button (Deny stays). `POST /grant-requests/{uid}/approve` returns the request still `pending` after a partial approval, and `409` when the caller's level is already approved.
 
 ### Who Gets Notified
 
-When Slack notifications are configured, the pending message @-mentions every admin **and** every member of the access-approver groups resolved for the target server, de-duplicated. The Approve / Deny buttons authorize against exactly the rule above — clicking one as somebody who may not decide returns an ephemeral refusal — and both Slack transports (the inbound signing-secret endpoint and Socket Mode) go through the same check. The same message carries a 🚫 Withdraw (requester only) button: it runs the cancel rule, so anyone other than the requester, admins included, gets an ephemeral refusal. The message's deep link lands on the grant-requests page, which now lists an approver's decidable requests alongside their own.
+When Slack notifications are configured, the pending message @-mentions every admin **and** every member of the access-approver groups of both levels, de-duplicated, and lists one line per level. A partial approval updates that line ("✅ approved by …") and posts a thread reply naming the level still waiting; the buttons stay until the last level approves. The Approve / Deny buttons authorize against exactly the rule above — clicking one as somebody who may not decide returns an ephemeral refusal — and both Slack transports (the inbound signing-secret endpoint and Socket Mode) go through the same check. The same message carries a 🚫 Withdraw (requester only) button: it runs the cancel rule, so anyone other than the requester, admins included, gets an ephemeral refusal. The message's deep link lands on the grant-requests page, which now lists an approver's decidable requests alongside their own.
 
 ## Auto-Approval
 

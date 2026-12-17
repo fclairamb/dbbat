@@ -33,10 +33,13 @@ const (
 	// ApproverHatDefinition — a member of the grant definition's
 	// approver_user_group_uids. Query holds only; it wins over the server chain.
 	ApproverHatDefinition = "definition_approver"
-	// ApproverHatServer — a member of a group resolved off the target server or
-	// its server groups (query approvers for a hold, access approvers for a
-	// grant request).
-	ApproverHatServer = "server_approver"
+	// ApproverHatServer — for a hold, a member of a group resolved off the
+	// target server or its server groups (query approvers); for a grant
+	// request, a member of the server's own access approvers.
+	ApproverHatServer = store.ApproverRoleServerApprover
+	// ApproverHatServerGroup — for a grant request, a member of the access
+	// approvers of a server group holding the target server.
+	ApproverHatServerGroup = store.ApproverRoleServerGroupApprover
 )
 
 // pendingQueryResponse is a held query plus the hat the *current* viewer would
@@ -65,6 +68,9 @@ type pendingQueryResponse struct {
 type listingApprovers struct {
 	userGroups []uuid.UUID
 	byServer   store.ServerApprovers
+	// levels is the leveled answer byServer was flattened from, kept for the
+	// access kind: a grant request's hat and approvable levels read it.
+	levels store.ServerApproverLevelsByServer
 
 	// grantByQuery is the grant governing each held query, keyed by *query*
 	// uid — step 2 of the hold chain, which used to cost a connection read plus
@@ -113,12 +119,12 @@ func (s *Server) prefetchApprovers(
 		return &listingApprovers{}
 	}
 
-	byServer, err := s.store.ResolveServerApproverGroupsByServers(ctx, serverUIDs, kind)
+	levels, err := s.store.ResolveServerApproverLevelsByServers(ctx, serverUIDs, kind)
 	if err != nil {
 		return &listingApprovers{userGroups: groups}
 	}
 
-	return &listingApprovers{userGroups: groups, byServer: byServer}
+	return &listingApprovers{userGroups: groups, byServer: levels.Flatten(kind), levels: levels}
 }
 
 // prefetchApprovalGrants fills the per-query half of the prefetch: the grant
@@ -356,6 +362,9 @@ func (s *Server) approverHatForRequest(ctx context.Context, user *store.User, re
 
 // approverHatForRequestWith is approverHatForRequest against an optional
 // per-listing prefetch, on the same nil-means-resolve-one-server rule.
+//
+// A non-admin wears the hat of a level they approve for: the one still
+// outstanding when there is one, so the badge names what their click records.
 func (s *Server) approverHatForRequestWith(
 	ctx context.Context, user *store.User, req *store.GrantRequest, approvers *listingApprovers,
 ) string {
@@ -367,11 +376,34 @@ func (s *Server) approverHatForRequestWith(
 		return ApproverHatAdmin
 	}
 
-	if s.mayDecideGrantRequestWith(ctx, user, req, approvers) {
-		return ApproverHatServer
+	if approvers == nil {
+		approvers = s.prefetchApprovers(ctx, user, store.ApproverKindAccess, []uuid.UUID{req.DatabaseID})
+	}
+
+	if !s.mayDecideGrantRequestWith(ctx, user, req, approvers) {
+		return ApproverHatNone
+	}
+
+	mine := approvers.levels[req.DatabaseID].LevelsFor(approvers.userGroups)
+
+	if outstanding := store.OutstandingLevels(mine, req.Approvals); len(outstanding) > 0 {
+		return hatForLevel(outstanding[0])
+	}
+
+	if len(mine) > 0 {
+		return hatForLevel(mine[0])
 	}
 
 	return ApproverHatNone
+}
+
+// hatForLevel names the hat an approver of one level wears.
+func hatForLevel(level store.ApprovalLevel) string {
+	if level == store.ApprovalLevelServer {
+		return ApproverHatServer
+	}
+
+	return ApproverHatServerGroup
 }
 
 // handleApproveQuery releases a parked statement.
