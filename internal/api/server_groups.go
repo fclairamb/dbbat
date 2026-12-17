@@ -18,11 +18,12 @@ type CreateServerGroupRequest struct {
 	// MemberUIDs, when non-nil, replaces the group's membership. On create it
 	// seeds it; on update a nil value leaves membership untouched.
 	MemberUIDs []uuid.UUID `json:"member_uids"`
-	// AccessApproverUserGroupUIDs / QueryApproverUserGroupUIDs are the
-	// group-level fallback for the two approver kinds: they cover every member
-	// server that names no approvers of its own. Several groups holding the same
-	// server union. Empty means the group names nobody, which leaves the
-	// decision to admins.
+	// AccessApproverUserGroupUIDs is the server-group approval level for grant
+	// requests on member servers: required in addition to a server's own list
+	// when both name approvers. QueryApproverUserGroupUIDs is the group-level
+	// fallback for holds: it covers every member server that names no query
+	// approvers of its own. Several groups holding the same server union.
+	// Empty everywhere leaves the decision to admins.
 	//
 	// Unlike member_uids these are written on every update, empty included —
 	// clearing a list is a real policy change and has to be expressible.

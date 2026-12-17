@@ -5109,7 +5109,7 @@ components:
         connection_test:
           allOf:
             - $ref: '#/components/schemas/ConnectionTestResult'
-          description: Present only when the update request set `test_connection: true`.
+          description: Present only when the update request set `test_connection` to true.
       required:
         - message
 

@@ -851,3 +851,73 @@ func TestPreviewApproverEdits(t *testing.T) {
 		t.Errorf("missing group err = %v, want ErrServerGroupNotFound", err)
 	}
 }
+
+func TestCompletingEditsReportErrors(t *testing.T) {
+	t.Parallel()
+
+	s := setupTestStore(t)
+	ctx := context.Background()
+
+	a, err := s.CreateServerGroup(ctx, &ServerGroup{Name: "completing dup a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.CreateServerGroup(ctx, &ServerGroup{Name: "completing dup b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a.Name = "completing dup b"
+	if _, err := s.UpdateServerGroupCompleting(ctx, a); !errors.Is(err, ErrServerGroupDuplicate) {
+		t.Errorf("duplicate name err = %v, want ErrServerGroupDuplicate", err)
+	}
+
+	if _, err := s.UpdateServerGroupCompleting(ctx, &ServerGroup{UID: uuid.New(), Name: "ghost"}); !errors.Is(err, ErrServerGroupNotFound) {
+		t.Errorf("missing group err = %v, want ErrServerGroupNotFound", err)
+	}
+
+	if _, err := s.DeleteServerGroupCompleting(ctx, uuid.New()); !errors.Is(err, ErrServerGroupNotFound) {
+		t.Errorf("delete missing group err = %v, want ErrServerGroupNotFound", err)
+	}
+
+	// A membership edit naming a server that does not exist fails its insert.
+	if _, err := s.AddServerToGroupCompleting(ctx, a.UID, uuid.New()); err == nil {
+		t.Error("adding a missing server succeeded")
+	}
+
+	if _, err := s.SetServerGroupMembersCompleting(ctx, a.UID, []uuid.UUID{uuid.New()}); err == nil {
+		t.Error("setting a missing member succeeded")
+	}
+
+	if _, err := s.PreviewServerGroupEdit(ctx, a.UID, ServerGroupEditPreview{MemberUIDs: &[]uuid.UUID{uuid.New()}}); err == nil {
+		t.Error("previewing a missing member succeeded")
+	}
+
+	// A cancelled context surfaces as an error on every entry point.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if _, err := s.ApproveGrantRequestAs(cancelled, uuid.New(), GrantRequestApprover{IsAdmin: true}); err == nil {
+		t.Error("approve with a cancelled context succeeded")
+	}
+
+	if _, err := s.ResolveServerApproverLevelsByServers(cancelled, []uuid.UUID{uuid.New()}, ApproverKindAccess); err == nil {
+		t.Error("resolve with a cancelled context succeeded")
+	}
+
+	if _, err := s.ResolveServerApproverGroupsByServers(cancelled, []uuid.UUID{uuid.New()}, ApproverKindAccess); err == nil {
+		t.Error("flat resolve with a cancelled context succeeded")
+	}
+
+	if _, err := s.ResolveServerApproverLevels(cancelled, uuid.New(), ApproverKindAccess); err == nil {
+		t.Error("one-server resolve with a cancelled context succeeded")
+	}
+
+	if _, err := s.PreviewServerAccessApproversEdit(cancelled, uuid.New(), nil); err == nil {
+		t.Error("preview with a cancelled context succeeded")
+	}
+
+	if _, err := s.ListGrantRequests(cancelled, GrantRequestFilter{}); err == nil {
+		t.Error("list with a cancelled context succeeded")
+	}
+}

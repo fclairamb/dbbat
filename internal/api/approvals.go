@@ -384,22 +384,17 @@ func (s *Server) approverHatForRequestWith(
 		return ApproverHatNone
 	}
 
-	levels := approvers.levels[req.DatabaseID]
-	mine := levels.LevelsFor(approvers.userGroups)
+	mine := approvers.levels[req.DatabaseID].LevelsFor(approvers.userGroups)
 
-	if len(mine) == 0 {
-		return ApproverHatNone
+	if outstanding := store.OutstandingLevels(mine, req.Approvals); len(outstanding) > 0 {
+		return hatForLevel(outstanding[0])
 	}
 
-	hat := mine[0]
-
-	for _, level := range store.OutstandingLevels(mine, req.Approvals) {
-		hat = level
-
-		break
+	if len(mine) > 0 {
+		return hatForLevel(mine[0])
 	}
 
-	return hatForLevel(hat)
+	return ApproverHatNone
 }
 
 // hatForLevel names the hat an approver of one level wears.

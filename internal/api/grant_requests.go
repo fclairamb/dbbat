@@ -105,17 +105,8 @@ func (s *Server) approvalLevelLines(ctx context.Context, req *store.GrantRequest
 			ApprovedBy:         level.ApprovedByUsername,
 		}
 
-		if level.ApprovedBy != nil && line.ApprovedBy == "" {
-			line.ApprovedBy = level.ApprovedBy.String()
-		}
-
 		for _, g := range level.ApproverUserGroups {
-			name := g.Name
-			if name == "" {
-				name = g.UID.String()
-			}
-
-			line.ApproverGroupNames = append(line.ApproverGroupNames, name)
+			line.ApproverGroupNames = append(line.ApproverGroupNames, g.Name)
 		}
 
 		if withMentions && level.ApprovedBy == nil {
@@ -880,26 +871,7 @@ func (s *Server) handleApproveGrantRequest(c *gin.Context) {
 
 	outcome, err := s.approveGrantRequest(c.Request.Context(), uid, currentUser, decisionSourceWeb)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrGrantRequestNotFound):
-			writeError(c, http.StatusNotFound, ErrCodeNotFound, "grant request not found")
-		case errors.Is(err, store.ErrInvalidTransition):
-			writeError(c, http.StatusConflict, ErrCodeConflict, "grant request is not pending")
-		case errors.Is(err, store.ErrDefinitionInactive):
-			writeError(c, http.StatusConflict, ErrCodeConflict, "grant definition is no longer active")
-		case errors.Is(err, ErrRequestOutOfScope):
-			writeError(c, http.StatusConflict, ErrCodeConflict,
-				"the grant definition's scope no longer covers this user or database")
-		case errors.Is(err, store.ErrApprovalLevelAlreadyRecorded):
-			writeError(c, http.StatusConflict, ErrCodeConflict,
-				"your approval level is already approved; the request is waiting for another level")
-		case errors.Is(err, store.ErrSelfApproval):
-			writeError(c, http.StatusForbidden, ErrCodeForbidden, "you cannot decide your own grant request")
-		case errors.Is(err, store.ErrNotGrantRequestApprover):
-			writeError(c, http.StatusForbidden, ErrCodeForbidden, "you are not an approver for this database")
-		default:
-			writeInternalError(c, s.logger, err, "failed to approve grant request")
-		}
+		s.writeApproveError(c, err)
 
 		return
 	}
@@ -910,6 +882,30 @@ func (s *Server) handleApproveGrantRequest(c *gin.Context) {
 		"grant_request": s.decorateGrantRequest(c.Request.Context(), currentUser, outcome.Request),
 		"grant":         outcome.Grant,
 	})
+}
+
+// writeApproveError maps an approve decision error to its HTTP answer.
+func (s *Server) writeApproveError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, store.ErrGrantRequestNotFound):
+		writeError(c, http.StatusNotFound, ErrCodeNotFound, "grant request not found")
+	case errors.Is(err, store.ErrInvalidTransition):
+		writeError(c, http.StatusConflict, ErrCodeConflict, "grant request is not pending")
+	case errors.Is(err, store.ErrDefinitionInactive):
+		writeError(c, http.StatusConflict, ErrCodeConflict, "grant definition is no longer active")
+	case errors.Is(err, ErrRequestOutOfScope):
+		writeError(c, http.StatusConflict, ErrCodeConflict,
+			"the grant definition's scope no longer covers this user or database")
+	case errors.Is(err, store.ErrApprovalLevelAlreadyRecorded):
+		writeError(c, http.StatusConflict, ErrCodeConflict,
+			"your approval level is already approved; the request is waiting for another level")
+	case errors.Is(err, store.ErrSelfApproval):
+		writeError(c, http.StatusForbidden, ErrCodeForbidden, "you cannot decide your own grant request")
+	case errors.Is(err, store.ErrNotGrantRequestApprover):
+		writeError(c, http.StatusForbidden, ErrCodeForbidden, "you are not an approver for this database")
+	default:
+		writeInternalError(c, s.logger, err, "failed to approve grant request")
+	}
 }
 
 // handleDenyGrantRequest — admin or access approver, same gate as approve.
