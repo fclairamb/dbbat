@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { Plus, Check, X, Ban, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -54,7 +54,10 @@ import {
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/contexts/AuthContext";
 import { canApproveGrantRequest, canRequestGrant } from "@/lib/permissions";
-import { APPROVER_HAT } from "@/lib/approvers";
+import { APPROVER_HAT, waitingFor } from "@/lib/approvers";
+import { useEventStream } from "@/hooks/use-event-stream";
+import { useQueryClient } from "@tanstack/react-query";
+import { ApprovalLevelsCell } from "@/components/shared/ApprovalLevels";
 
 export const Route = createFileRoute("/_authenticated/grant-requests/")({
   component: GrantRequestsPage,
@@ -77,7 +80,24 @@ function GrantRequestsPage() {
   // authority — it answers per request, because the answer is per server — so
   // the UI reads its verdict instead of re-deriving one that could disagree.
   const canDecide = (r: GrantRequest) =>
-    r.approver_role === "admin" || r.approver_role === "server_approver";
+    r.approver_role === "admin" ||
+    r.approver_role === "server_approver" ||
+    r.approver_role === "server_group_approver";
+
+  // Once the viewer's own approval levels are recorded and another level is
+  // still outstanding, Approve gives way to "Waiting for <group>"; Deny stays.
+  const waitingOnOthers = (r: GrantRequest) =>
+    (r.approver_levels ?? []).length === 0 &&
+    (r.approval_levels ?? []).some((l) => !l.approved_by);
+
+  // A partial approval, a decision or a new request elsewhere refreshes the
+  // list: the stream only says *that* something changed, REST says what.
+  const queryClient = useQueryClient();
+  const topics = useMemo(() => ["approvals/pending"], []);
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["grant-requests"] });
+  }, [queryClient]);
+  useEventStream({ topics, onEvent: refresh, onGap: refresh });
 
   const [tab, setTab] = useState<"pending" | "all">("pending");
   const [createOpen, setCreateOpen] = useState(false);
@@ -100,7 +120,12 @@ function GrantRequestsPage() {
   );
 
   const approve = useApproveGrantRequest({
-    onSuccess: () => toast.success("Approved"),
+    onSuccess: (r) =>
+      toast.success(
+        r?.status === "pending"
+          ? `Your approval is recorded — waiting for ${waitingFor(r)}`
+          : "Approved"
+      ),
     onError: (e) => toast.error(e.message),
   });
   const cancel = useCancelGrantRequest({
@@ -198,6 +223,14 @@ function GrantRequestsPage() {
       ),
     },
     {
+      // One line per approval level the request needs: who approved it and
+      // when, or waiting. A server and its server groups can both name access
+      // approvers, and then a request needs one approval from each.
+      key: "approvals",
+      header: "Approvals",
+      cell: (r: GrantRequest) => <ApprovalLevelsCell request={r} />,
+    },
+    {
       key: "requested_at",
       header: "Requested",
       cell: (r: GrantRequest) =>
@@ -241,16 +274,25 @@ function GrantRequestsPage() {
           <div className="flex gap-1 justify-end">
             {canDecide(r) && (
               <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => approve.mutate(r.uid)}
-                  data-testid={`approve-${r.uid}`}
-                  title="Approve"
-                >
-                  <Check className="h-4 w-4 text-green-600" />
-                </Button>
-                {r.definition && !r.definition.auto_approve && (
+                {waitingOnOthers(r) ? (
+                  <span
+                    className="text-xs text-muted-foreground italic self-center"
+                    data-testid={`waiting-${r.uid}`}
+                  >
+                    Waiting for {waitingFor(r)}
+                  </span>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => approve.mutate(r.uid)}
+                    data-testid={`approve-${r.uid}`}
+                    title="Approve"
+                  >
+                    <Check className="h-4 w-4 text-green-600" />
+                  </Button>
+                )}
+                {!waitingOnOthers(r) && r.definition && !r.definition.auto_approve && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -462,7 +504,7 @@ function CreateRequestDialog({ onClose }: { onClose: () => void }) {
           <DialogDescription>
             {justificationRequired
               ? "This definition auto-approves requests — access will be active immediately after you submit."
-              : "Pick a grant definition and a database. An admin will approve or deny."}
+              : "Pick a grant definition and a database. The database's approvers decide: one approval from the server's approvers and one from its server group's when both are set, otherwise an admin."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-4">

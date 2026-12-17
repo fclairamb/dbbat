@@ -997,6 +997,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/server-groups/{uid}/references": {
+        parameters: {
+            query?: {
+                /** @description A proposed access approver list (comma-separated uids, empty for "nobody"). */
+                access_approver_user_group_uids?: string;
+                /** @description A proposed membership (comma-separated server uids, empty for "no member"). */
+                member_uids?: string;
+                /** @description Preview the group's deletion. */
+                delete?: boolean;
+            };
+            header?: never;
+            path: {
+                uid: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * What an edit to this server group would move (admin)
+         * @description Read before an edit: the live grants bound to the group and the people
+         *     holding them (the membership blast radius), and the pending grant
+         *     requests the proposed edit would complete — the ones on a member server
+         *     waiting only on this group's approval level while every other required
+         *     level has approved. The edit is applied in a transaction that is rolled
+         *     back, so the preview is exactly what saving would do.
+         */
+        get: operations["getServerGroupReferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/server-groups/{uid}/members/{server_uid}": {
         parameters: {
             query?: never;
@@ -1246,24 +1280,34 @@ export interface paths {
         put?: never;
         /**
          * Approve grant request (admin or access approver)
-         * @description Atomically transitions pending → approved and creates a real
-         *     AccessGrant from the linked definition + the request's
-         *     user/database. Returns 409 if not pending or if the linked
-         *     definition has been deactivated.
+         * @description Records the caller's approval and, once no required level is
+         *     outstanding, atomically transitions pending → approved and creates a
+         *     real AccessGrant from the live version of the linked definition + the
+         *     request's user/database.
          *
-         *     **Who may call this.** Any admin, plus any member of the
-         *     access-approver groups resolved for the target server: its own
-         *     `access_approver_user_group_uids` when non-empty, otherwise the union of
-         *     those on the server groups it belongs to. A server (and its groups) that
-         *     name none leave the decision to admins, which is the behavior of an
-         *     instance that configures none of this.
+         *     **Approval levels.** A level is *required* when it names at least one
+         *     approver user group:
          *
-         *     Resolution is live, at decision time — editing a list changes who may
-         *     decide requests that are already filed.
+         *     * `server` — the target server's own `access_approver_user_group_uids`;
+         *     * `server_group` — the union of `access_approver_user_group_uids` over
+         *       every server group the server belongs to (several groups are one
+         *       level).
          *
-         *     A non-admin can never decide **their own** request (403), however they
-         *     are named. Admins keep their long-standing ability to, since they can
-         *     issue the same access directly with `POST /grants`.
+         *     When both are required, the request needs one approval from **each**
+         *     (in either order). A call records every outstanding required level the
+         *     caller belongs to (one person listed at both levels satisfies both);
+         *     an admin's call records every outstanding level, with role `admin`.
+         *     When no level is required, only admins decide. Levels are resolved
+         *     live, at decision time — editing a list or a membership changes what
+         *     requests already filed need.
+         *
+         *     After a partial approval the response is `200` with the request still
+         *     `pending` (and `grant` null); the call that records the last level
+         *     returns it `approved` with the grant.
+         *
+         *     A non-admin can never decide **their own** request (403), at any
+         *     level. Admins keep their long-standing ability to, since they can issue
+         *     the same access directly with `POST /grants`.
          */
         post: operations["approveGrantRequest"];
         delete?: never;
@@ -2603,6 +2647,8 @@ export interface components {
          *     bound to it the instant it is saved.
          */
         ServerGroup: {
+            /** @description Set by PATCH — how many pending grant requests the edit completed. */
+            completed_grant_requests?: number;
             /** Format: uuid */
             uid: string;
             name: string;
@@ -2617,10 +2663,12 @@ export interface components {
             readonly active_grant_count: number;
             /**
              * @description User groups whose members may approve or deny **grant requests**
-             *     targeting any server in this group. It is the group-level fallback:
-             *     a server that names its own access approvers ignores it entirely.
-             *     Several groups holding the same server **union** their lists.
-             *     Empty everywhere leaves the decision to admins.
+             *     targeting any server in this group: the `server_group` approval
+             *     level. It is required **in addition to** a member server's own
+             *     access approvers: when both name approvers, a request needs one
+             *     approval from each. Several groups holding the same server **union**
+             *     their lists into that one level. Empty everywhere leaves the
+             *     decision to admins. (Query approvers keep a fallback chain.)
              */
             access_approver_user_group_uids: string[];
             /**
@@ -2671,6 +2719,22 @@ export interface components {
              *     `live_grants_widened` when someone holds more than one.
              */
             users: string[];
+            /** @description Pending grant requests the edit completed (normally 0 when adding). */
+            completed_grant_requests?: number;
+        };
+        /**
+         * @description A message plus how many pending grant requests the edit completed. An
+         *     access approver list emptied, a server leaving a group, or a group
+         *     deleted can leave a pending request with every still-required approval
+         *     level already approved: the edit's own transaction then issues its
+         *     grant (`decided_by` = the last recorded approver; the audit entry
+         *     carries `via: approver_list_change`).
+         */
+        ApproverEditResponse: {
+            message: string;
+            completed_grant_requests?: number;
+            /** @description Present only when the update request set `test_connection` to true. */
+            connection_test?: components["schemas"]["ConnectionTestResult"];
         };
         CreateServerGroupRequest: {
             name: string;
@@ -2682,11 +2746,13 @@ export interface components {
              */
             member_uids?: string[];
             /**
-             * @description Group-level fallback for who may decide **grant requests** on this
-             *     group's servers. Unlike `member_uids`, this is written on every
-             *     update — omitting it clears the list, which is a real policy change
-             *     (the decision falls back to admins). Every uid must name an
-             *     existing user group.
+             * @description The `server_group` approval level for **grant requests** on this
+             *     group's servers, required in addition to a member server's own
+             *     list. Unlike `member_uids`, this is written on every update —
+             *     omitting it clears the list, which is a real policy change. Clearing
+             *     it completes the pending requests that waited only on this level
+             *     (`completed_grant_requests` in the response). Every uid must name
+             *     an existing user group.
              */
             access_approver_user_group_uids?: string[];
             /**
@@ -2779,7 +2845,7 @@ export interface components {
             k8s_namespace?: string;
             /** @description Whether API server certificate verification is disabled (kubernetes servers only) */
             k8s_insecure_skip_tls_verify?: boolean;
-            /** @description User groups allowed to decide **grant requests** for this server. Always present, empty included: empty is a meaningful state — the decision falls back to this server's groups, then to admins. */
+            /** @description User groups allowed to decide **grant requests** for this server: the `server` approval level, required in addition to the server groups' level when both name approvers. Always present, empty included: empty means this level requires nothing. */
             access_approver_user_group_uids: string[];
             /** @description User groups allowed to release **approval holds** on statements against this server, under the same fallback chain. Neither approver kind implies the other. */
             query_approver_user_group_uids: string[];
@@ -2951,11 +3017,12 @@ export interface components {
             k8s_insecure_skip_tls_verify?: boolean;
             /**
              * @description User groups whose members may approve or deny **grant requests**
-             *     targeting this server, in addition to admins. Omitted or empty falls
-             *     back to the `access_approver_user_group_uids` of the server groups
-             *     this server belongs to (unioned across groups), and then to admins
-             *     alone — which is the behavior of a server that configures none of
-             *     this.
+             *     targeting this server, in addition to admins: the `server` approval
+             *     level. It is required **in addition to** the `server_group` level
+             *     (the union of the server groups' lists): when both name approvers, a
+             *     request needs one approval from each. Empty on both leaves the
+             *     decision to admins alone — the behavior of a server that configures
+             *     none of this.
              */
             access_approver_user_group_uids?: string[];
             /**
@@ -3023,10 +3090,12 @@ export interface components {
             /** @description When true, forgets the CA bundle pinned on first connect so the next connect pins afresh. The exit from a stale pin when the cluster's CA rotated and you do not have the new bundle to paste; supplying a non-empty `k8s_ca_cert` clears it too. */
             k8s_reset_learned_ca_cert?: boolean;
             /**
-             * @description Replaces the server's grant-request approver list. Omit to leave it
-             *     alone; an explicit empty array clears it, handing the decision back
-             *     to the server groups and then to admins. Takes effect immediately,
-             *     including for requests already filed.
+             * @description Replaces the server's grant-request approver list (the `server`
+             *     approval level). Omit to leave it alone; an explicit empty array
+             *     clears it, so only the server groups' level (or admins) remains.
+             *     Takes effect immediately, including for requests already filed:
+             *     clearing it completes the pending requests that waited only on this
+             *     level (`completed_grant_requests` in the response).
              */
             access_approver_user_group_uids?: string[];
             /**
@@ -3109,17 +3178,66 @@ export interface components {
             resulting_grant_id?: string | null;
             /**
              * @description Which hat the **calling** user would wear to decide this request:
-             *     `admin`, `server_approver` (a member of the access-approver groups
-             *     resolved off the target server or its server groups), or empty when
-             *     they may see it but not decide it — most often their own request,
-             *     which nobody may self-approve.
+             *     `admin`, `server_approver` (a member of the target server's own
+             *     access approvers), `server_group_approver` (a member of the access
+             *     approvers of a server group holding it), or empty when they may see
+             *     it but not decide it — most often their own request, which nobody
+             *     may self-approve. A user listed at both levels gets the hat of the
+             *     level still outstanding.
              *
              *     Computed per request, because the answer is per server: an ops lead
-             *     can get `server_approver` on the staging rows of a listing and empty
-             *     on the production ones.
+             *     can get a hat on the staging rows of a listing and empty on the
+             *     production ones.
              * @enum {string}
              */
-            readonly approver_role?: "" | "admin" | "server_approver";
+            readonly approver_role?: "" | "admin" | "server_approver" | "server_group_approver";
+            /**
+             * @description The approval levels of the request. While it is pending: the
+             *     levels currently required (live), each with its approval once
+             *     recorded. Once decided: the levels that recorded an approval.
+             *     Empty when no level names approvers (admins decide).
+             */
+            readonly approval_levels?: components["schemas"]["GrantRequestApprovalLevel"][];
+            /**
+             * @description The outstanding levels the calling user's approve call would
+             *     record. Empty when they may not approve, or when their own levels
+             *     are already approved and the request waits on another level.
+             */
+            readonly approver_levels?: ("server" | "server_group")[];
+        };
+        GrantRequestApprovalLevel: {
+            /** @enum {string} */
+            level: "server" | "server_group";
+            approver_user_group_uids: string[];
+            approver_user_groups: {
+                /** Format: uuid */
+                uid: string;
+                name: string;
+            }[];
+            /**
+             * Format: uuid
+             * @description Set once the level is approved.
+             */
+            approved_by?: string;
+            approved_by_username?: string;
+            /** @enum {string} */
+            approver_role?: "admin" | "server_approver" | "server_group_approver";
+            /** Format: date-time */
+            approved_at?: string;
+        };
+        /** @description A pending grant request an approver-list or membership edit would complete. */
+        PendingGrantRequestCompletion: {
+            /** Format: uuid */
+            uid: string;
+            /** Format: uuid */
+            user_id: string;
+            username: string;
+            /** Format: uuid */
+            database_id: string;
+            server_name: string;
+            /** Format: uuid */
+            grant_definition_id: string;
+            definition_name: string;
         };
         CreateGrantRequestPayload: {
             /**
@@ -4915,6 +5033,7 @@ export type UserGroup = components['schemas']['UserGroup'];
 export type CreateUserGroupRequest = components['schemas']['CreateUserGroupRequest'];
 export type ServerGroup = components['schemas']['ServerGroup'];
 export type ServerGroupMemberAddedResponse = components['schemas']['ServerGroupMemberAddedResponse'];
+export type ApproverEditResponse = components['schemas']['ApproverEditResponse'];
 export type CreateServerGroupRequest = components['schemas']['CreateServerGroupRequest'];
 export type UpdateUserRequest = components['schemas']['UpdateUserRequest'];
 export type Database = components['schemas']['Database'];
@@ -4926,6 +5045,8 @@ export type CreateDatabaseRequest = components['schemas']['CreateDatabaseRequest
 export type UpdateDatabaseRequest = components['schemas']['UpdateDatabaseRequest'];
 export type GrantControl = components['schemas']['GrantControl'];
 export type GrantRequest = components['schemas']['GrantRequest'];
+export type GrantRequestApprovalLevel = components['schemas']['GrantRequestApprovalLevel'];
+export type PendingGrantRequestCompletion = components['schemas']['PendingGrantRequestCompletion'];
 export type CreateGrantRequestPayload = components['schemas']['CreateGrantRequestPayload'];
 export type GrantDefinition = components['schemas']['GrantDefinition'];
 export type CreateGrantDefinitionRequest = components['schemas']['CreateGrantDefinitionRequest'];
@@ -6025,7 +6146,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageResponse"];
+                    "application/json": components["schemas"]["ApproverEditResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -6496,7 +6617,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageResponse"];
+                    "application/json": components["schemas"]["ApproverEditResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6562,6 +6683,44 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    getServerGroupReferences: {
+        parameters: {
+            query?: {
+                /** @description A proposed access approver list (comma-separated uids, empty for "nobody"). */
+                access_approver_user_group_uids?: string;
+                /** @description A proposed membership (comma-separated server uids, empty for "no member"). */
+                member_uids?: string;
+                /** @description Preview the group's deletion. */
+                delete?: boolean;
+            };
+            header?: never;
+            path: {
+                uid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The edit's blast radius */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        active_grants: number;
+                        users: string[];
+                        would_complete_grant_requests: components["schemas"]["PendingGrantRequestCompletion"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     addServerGroupMember: {
         parameters: {
             query?: never;
@@ -6607,7 +6766,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageResponse"];
+                    "application/json": components["schemas"]["ApproverEditResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6905,7 +7064,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Approved; resulting grant included */
+            /**
+             * @description Level(s) recorded. `grant_request.status` is `pending` when another
+             *     level is still outstanding, `approved` (with `grant`) otherwise.
+             */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6913,16 +7075,18 @@ export interface operations {
                 content: {
                     "application/json": {
                         grant_request?: components["schemas"]["GrantRequest"];
-                        grant?: components["schemas"]["AccessGrant"];
+                        grant?: components["schemas"]["AccessGrant"] | null;
                     };
                 };
             };
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             /**
-             * @description Not pending, definition inactive, or the definition's scope no
-             *     longer covers the requester or the database (scope is re-checked
-             *     at approve time so a tightened scope hard-blocks pending requests).
+             * @description Not pending, definition inactive, the definition's scope no longer
+             *     covers the requester or the database (scope is re-checked at
+             *     approve time so a tightened scope hard-blocks pending requests), or
+             *     every level the caller approves is already approved while another
+             *     level is still outstanding.
              */
             409: {
                 headers: {
@@ -7947,7 +8111,16 @@ export interface operations {
     };
     getServerReferences: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description A proposed access approver list (comma-separated uids, empty for
+                 *     "nobody"). When present, `would_complete_grant_requests` lists the
+                 *     pending grant requests saving it would complete: the ones waiting
+                 *     only on this server's level while every other required level has
+                 *     approved.
+                 */
+                access_approver_user_group_uids?: string;
+            };
             header?: never;
             path: {
                 uid: string;
@@ -7973,6 +8146,7 @@ export interface operations {
                          * @description Server groups this row belongs to.
                          */
                         server_groups?: number;
+                        would_complete_grant_requests?: components["schemas"]["PendingGrantRequestCompletion"][];
                     };
                 };
             };

@@ -25,10 +25,16 @@ import {
   useDatabase as useDatabaseDetail,
   useTunnelServers,
   useServerReferences,
+  previewServerApproverEdit,
   type Database,
+  type PendingGrantRequestCompletion,
   type ServerReferences,
   type UpdateDatabaseRequest,
 } from "@/api";
+import {
+  CompletionConfirmDialog,
+  ServerApprovalLevelsBox,
+} from "@/components/shared/ApprovalLevels";
 import {
   RetentionFields,
   formatSeconds,
@@ -690,25 +696,48 @@ export function EditServerApproversForm({
     server.query_approver_user_group_uids ?? [],
   );
 
+  const [completing, setCompleting] =
+    useState<PendingGrantRequestCompletion[] | null>(null);
+
   const updateServer = useUpdateDatabase(server.uid, {
     onSuccess: () => {
       toast.success("Approvers updated");
+      setCompleting(null);
       onSaved();
     },
     onError: (error) => {
+      setCompleting(null);
       toast.error(error.message);
     },
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const save = () =>
     // Both sent unconditionally, empty included: clearing a list is a real
-    // policy change (the decision falls back to the server groups, then to
-    // admins), so it has to be expressible from this form.
+    // policy change, so it has to be expressible from this form.
     updateServer.mutate({
       access_approver_user_group_uids: accessApproverUids,
       query_approver_user_group_uids: queryApproverUids,
     });
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    // Emptying this list can leave a pending request with every level it
+    // still needs already approved: the save then issues its grant, so it is
+    // named and confirmed first.
+    try {
+      const wouldComplete = await previewServerApproverEdit(
+        server.uid,
+        accessApproverUids,
+      );
+      if (wouldComplete.length > 0) {
+        setCompleting(wouldComplete);
+        return;
+      }
+    } catch (error) {
+      toast.error((error as Error).message);
+      return;
+    }
+    save();
   };
 
   return (
@@ -717,12 +746,13 @@ export function EditServerApproversForm({
       title={<>Approvers for {server.name}</>}
       description={<>Who, besides admins, may decide access requests and release approval
             holds on this server.</>}
-      onSubmit={handleSubmit}
+      onSubmit={(e) => void handleSubmit(e)}
       submitLabel="Save"
       submitTestId="server-approvers-submit"
       submitDisabled={updateServer.isPending}
     >
       <div className="max-w-2xl space-y-4">
+          <ServerApprovalLevelsBox server={server} accessApprovers={accessApproverUids} />
           <ApproverGroupPickers
             scope="server"
             accessSelected={accessApproverUids}
@@ -732,6 +762,11 @@ export function EditServerApproversForm({
             testIdPrefix="server-approvers"
           />
       </div>
+      <CompletionConfirmDialog
+        requests={completing}
+        onConfirm={save}
+        onCancel={() => setCompleting(null)}
+      />
     </FormSection>
   );
 }

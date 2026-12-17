@@ -8,9 +8,15 @@ import {
   useUpdateServerGroup,
   useDatabases,
   useInstance,
+  previewServerGroupEdit,
   type ServerGroup,
   type CreateServerGroupRequest,
+  type PendingGrantRequestCompletion,
 } from "@/api";
+import {
+  CompletionConfirmDialog,
+  ServerGroupApprovalTable,
+} from "@/components/shared/ApprovalLevels";
 import { FormPage } from "@/components/shared/FormPage";
 import { MultiSelect } from "@/components/shared/MultiSelect";
 import {
@@ -66,12 +72,23 @@ export function ServerGroupForm({
     },
     onError: (e) => toast.error(e.message),
   });
+  const [completing, setCompleting] =
+    useState<PendingGrantRequestCompletion[] | null>(null);
   const update = useUpdateServerGroup({
-    onSuccess: () => {
-      toast.success("Server group updated");
+    onSuccess: (group) => {
+      const completed = group.completed_grant_requests ?? 0;
+      toast.success(
+        completed > 0
+          ? `Server group updated — ${completed} pending request${completed > 1 ? "s" : ""} approved`
+          : "Server group updated"
+      );
+      setCompleting(null);
       onClose();
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => {
+      setCompleting(null);
+      toast.error(e.message);
+    },
   });
 
   const liveGrants = editing?.active_grant_count ?? 0;
@@ -80,8 +97,32 @@ export function ServerGroupForm({
   const removed = originalMembers.filter((uid) => !memberUids.includes(uid));
   const membershipChanged = added.length > 0 || removed.length > 0;
 
-  const onSubmit = (e: React.FormEvent) => {
+  const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // An edit that empties the access approvers or removes a member can leave
+    // a pending request with every level it still needs already approved: the
+    // save then issues its grant, so it is named and confirmed first.
+    if (editing) {
+      try {
+        const wouldComplete = await previewServerGroupEdit(editing.uid, {
+          accessApprovers: accessApproverUids,
+          memberUids,
+        });
+        if (wouldComplete.length > 0) {
+          setCompleting(wouldComplete);
+          return;
+        }
+      } catch (error) {
+        toast.error((error as Error).message);
+        return;
+      }
+    }
+
+    save();
+  };
+
+  const save = () => {
 
     const body: CreateServerGroupRequest = {
       name,
@@ -114,7 +155,7 @@ export function ServerGroupForm({
       description="A grant definition scopes on server groups instead of listing servers, and a grant binds to the group it was issued under."
       backTo="/server-groups"
       backLabel="Server Groups"
-      onSubmit={onSubmit}
+      onSubmit={(e) => void onSubmit(e)}
       onCancel={onClose}
       submitLabel={editing ? "Save" : "Create"}
       submitTestId="server-group-submit"
@@ -190,9 +231,10 @@ export function ServerGroupForm({
             )}
           </div>
           {/*
-            The group-level fallback for both approver kinds. A server that
-            names its own approvers ignores these entirely; several groups
-            holding the same server union their lists.
+            Access approvers here are the server-group approval level, required
+            in addition to a member server's own list; query approvers are the
+            group-level fallback for holds. Several groups holding the same
+            server union their lists.
           */}
           <ApproverGroupPickers
             scope="group"
@@ -202,6 +244,14 @@ export function ServerGroupForm({
             onQueryChange={setQueryApproverUids}
             testIdPrefix="server-group"
           />
+          {editing && (
+            <ServerGroupApprovalTable
+              groupUid={editing.uid}
+              memberUids={memberUids}
+              accessApprovers={accessApproverUids}
+              servers={servers}
+            />
+          )}
           <RetentionFields
             archive={archiveAfter}
             onArchiveChange={setArchiveAfter}
@@ -213,6 +263,11 @@ export function ServerGroupForm({
             inheritNote="A server's own window overrides the group's. When several groups hold a server, the longest delete window and the shortest archive window win."
           />
       </div>
+      <CompletionConfirmDialog
+        requests={completing}
+        onConfirm={save}
+        onCancel={() => setCompleting(null)}
+      />
     </FormPage>
   );
 }
