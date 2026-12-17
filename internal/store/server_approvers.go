@@ -368,9 +368,16 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 		return nil, err
 	}
 
-	resolved := make(ServerApprovers, len(levels))
+	return levels.Flatten(kind), nil
+}
 
-	for uid, l := range levels {
+// Flatten turns a levelled answer into the flat "who may act on this server"
+// one: the union of both levels for ApproverKindAccess, the fallback chain for
+// ApproverKindQuery.
+func (b ServerApproverLevelsByServer) Flatten(kind ApproverKind) ServerApprovers {
+	resolved := make(ServerApprovers, len(b))
+
+	for uid, l := range b {
 		if kind == ApproverKindAccess {
 			resolved[uid] = l.Union()
 
@@ -380,7 +387,7 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 		resolved[uid] = l.Fallback()
 	}
 
-	return resolved, nil
+	return resolved
 }
 
 // MayApproveForServer reports whether a user holding userGroupUIDs is named,
