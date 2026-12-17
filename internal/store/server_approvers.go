@@ -228,7 +228,7 @@ func (l ServerApproverLevels) LevelsFor(userGroupUIDs []uuid.UUID) []ApprovalLev
 	return out
 }
 
-// ServerApproverLevelsByServer is a levelled answer for a set of servers,
+// ServerApproverLevelsByServer is a leveled answer for a set of servers,
 // keyed by server uid. A server that does not exist is absent, and an absent
 // key reads as the zero value: nobody but admins.
 type ServerApproverLevelsByServer map[uuid.UUID]ServerApproverLevels
@@ -352,7 +352,7 @@ func resolveServerApproverLevels(
 
 // ResolveServerApproverGroupsByServers is the batched form of
 // ResolveServerApproverGroups: the flat "who may act on this server" answer,
-// built on the levelled resolution so there is still one implementation of
+// built on the leveled resolution so there is still one implementation of
 // the lookup.
 //
 //   - ApproverKindQuery keeps the fallback chain: the server's list, else the
@@ -371,7 +371,7 @@ func (s *Store) ResolveServerApproverGroupsByServers(
 	return levels.Flatten(kind), nil
 }
 
-// Flatten turns a levelled answer into the flat "who may act on this server"
+// Flatten turns a leveled answer into the flat "who may act on this server"
 // one: the union of both levels for ApproverKindAccess, the fallback chain for
 // ApproverKindQuery.
 func (b ServerApproverLevelsByServer) Flatten(kind ApproverKind) ServerApprovers {

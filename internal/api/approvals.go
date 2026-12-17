@@ -68,7 +68,7 @@ type pendingQueryResponse struct {
 type listingApprovers struct {
 	userGroups []uuid.UUID
 	byServer   store.ServerApprovers
-	// levels is the levelled answer byServer was flattened from, kept for the
+	// levels is the leveled answer byServer was flattened from, kept for the
 	// access kind: a grant request's hat and approvable levels read it.
 	levels store.ServerApproverLevelsByServer
 

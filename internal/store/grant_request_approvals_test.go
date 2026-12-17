@@ -162,9 +162,12 @@ func TestResolveServerApproverLevels(t *testing.T) {
 	}
 
 	for _, m := range [][2]uuid.UUID{
-		{opsGroup.UID, groupOnly.UID}, {dbaGroup.UID, groupOnly.UID},
-		{opsGroup.UID, both.UID}, {silent.UID, both.UID},
-		{silent.UID, neither.UID}, {silent.UID, serverOnly.UID},
+		{opsGroup.UID, groupOnly.UID},
+		{dbaGroup.UID, groupOnly.UID},
+		{opsGroup.UID, both.UID},
+		{silent.UID, both.UID},
+		{silent.UID, neither.UID},
+		{silent.UID, serverOnly.UID},
 	} {
 		if err := s.AddServerToGroup(ctx, m[0], m[1]); err != nil {
 			t.Fatal(err)
@@ -487,13 +490,13 @@ func TestTwoLevelApproval_DenyAndCancelAfterPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cancelled, err := s.CancelGrantRequest(ctx, second.UID, f.requester.UID)
+	canceled, err := s.CancelGrantRequest(ctx, second.UID, f.requester.UID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if cancelled.Status != GrantRequestCancelled || len(cancelled.Approvals) != 1 {
-		t.Errorf("cancel after partial: status=%s approvals=%d", cancelled.Status, len(cancelled.Approvals))
+	if canceled.Status != GrantRequestCancelled || len(canceled.Approvals) != 1 {
+		t.Errorf("cancel after partial: status=%s approvals=%d", canceled.Status, len(canceled.Approvals))
 	}
 
 	list, err := s.ListGrantRequests(ctx, GrantRequestFilter{UserID: &f.requester.UID})
@@ -893,31 +896,109 @@ func TestCompletingEditsReportErrors(t *testing.T) {
 		t.Error("previewing a missing member succeeded")
 	}
 
-	// A cancelled context surfaces as an error on every entry point.
-	cancelled, cancel := context.WithCancel(ctx)
+	// A canceled context surfaces as an error on every entry point.
+	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 
-	if _, err := s.ApproveGrantRequestAs(cancelled, uuid.New(), GrantRequestApprover{IsAdmin: true}); err == nil {
-		t.Error("approve with a cancelled context succeeded")
+	if _, err := s.ApproveGrantRequestAs(canceled, uuid.New(), GrantRequestApprover{IsAdmin: true}); err == nil {
+		t.Error("approve with a canceled context succeeded")
 	}
 
-	if _, err := s.ResolveServerApproverLevelsByServers(cancelled, []uuid.UUID{uuid.New()}, ApproverKindAccess); err == nil {
-		t.Error("resolve with a cancelled context succeeded")
+	if _, err := s.ResolveServerApproverLevelsByServers(canceled, []uuid.UUID{uuid.New()}, ApproverKindAccess); err == nil {
+		t.Error("resolve with a canceled context succeeded")
 	}
 
-	if _, err := s.ResolveServerApproverGroupsByServers(cancelled, []uuid.UUID{uuid.New()}, ApproverKindAccess); err == nil {
-		t.Error("flat resolve with a cancelled context succeeded")
+	if _, err := s.ResolveServerApproverGroupsByServers(canceled, []uuid.UUID{uuid.New()}, ApproverKindAccess); err == nil {
+		t.Error("flat resolve with a canceled context succeeded")
 	}
 
-	if _, err := s.ResolveServerApproverLevels(cancelled, uuid.New(), ApproverKindAccess); err == nil {
-		t.Error("one-server resolve with a cancelled context succeeded")
+	if _, err := s.ResolveServerApproverLevels(canceled, uuid.New(), ApproverKindAccess); err == nil {
+		t.Error("one-server resolve with a canceled context succeeded")
 	}
 
-	if _, err := s.PreviewServerAccessApproversEdit(cancelled, uuid.New(), nil); err == nil {
-		t.Error("preview with a cancelled context succeeded")
+	if _, err := s.PreviewServerAccessApproversEdit(canceled, uuid.New(), nil); err == nil {
+		t.Error("preview with a canceled context succeeded")
 	}
 
-	if _, err := s.ListGrantRequests(cancelled, GrantRequestFilter{}); err == nil {
-		t.Error("list with a cancelled context succeeded")
+	if _, err := s.ListGrantRequests(canceled, GrantRequestFilter{}); err == nil {
+		t.Error("list with a canceled context succeeded")
+	}
+}
+
+// An approval stands when its approver later leaves the group that made them
+// eligible, and an edit after the grant is issued leaves that grant alone.
+func TestTwoLevelApproval_ApprovalOutlivesMembershipAndIssuedGrantOutlivesEdits(t *testing.T) {
+	t.Parallel()
+
+	s := setupTestStore(t)
+	ctx := context.Background()
+	f := newTwoLevelFixture(t, ctx, s, "outlive")
+
+	if _, err := f.approve(t, ctx, s, f.app); err != nil {
+		t.Fatalf("server-level approve: %v", err)
+	}
+
+	if err := s.RemoveUserFromUserGroup(ctx, f.appGroup.UID, f.app.UID); err != nil {
+		t.Fatalf("RemoveUserFromUserGroup: %v", err)
+	}
+
+	out, err := f.approve(t, ctx, s, f.ops)
+	if err != nil {
+		t.Fatalf("group-level approve: %v", err)
+	}
+
+	if !out.Completed || out.Grant == nil || len(out.Request.Approvals) != 2 {
+		t.Fatalf("the departed approver's approval did not count: %+v", out)
+	}
+
+	none := []uuid.UUID{}
+
+	completed, err := s.UpdateServerCompleting(ctx, f.server.UID,
+		ServerUpdate{AccessApproverUserGroupUIDs: &none}, testEncryptionKey())
+	if err != nil {
+		t.Fatalf("UpdateServerCompleting: %v", err)
+	}
+
+	if len(completed) != 0 {
+		t.Errorf("an edit after issuance completed %d requests", len(completed))
+	}
+
+	if err := s.DeleteServerGroup(ctx, f.group.UID); err != nil {
+		t.Fatalf("DeleteServerGroup: %v", err)
+	}
+
+	grant, err := s.GetGrantByUID(ctx, out.Grant.UID)
+	if err != nil {
+		t.Fatalf("GetGrantByUID: %v", err)
+	}
+
+	if grant.RevokedAt != nil || !grant.ExpiresAt.Equal(out.Grant.ExpiresAt) {
+		t.Errorf("issued grant changed under an approver edit: %+v", grant)
+	}
+
+	mustStatus(t, ctx, s, f.request.UID, GrantRequestApproved)
+}
+
+// auto_approve definitions skip both levels: the request is issued with no
+// level approval recorded.
+func TestTwoLevelApproval_AutoApproveSkipsLevels(t *testing.T) {
+	t.Parallel()
+
+	s := setupTestStore(t)
+	ctx := context.Background()
+	f := newTwoLevelFixture(t, ctx, s, "auto")
+
+	grant, req, err := s.AutoApproveGrantRequest(ctx, f.request.UID, f.requester.UID)
+	if err != nil {
+		t.Fatalf("AutoApproveGrantRequest: %v", err)
+	}
+
+	if grant == nil || req.Status != GrantRequestApproved || req.DecidedBy != nil {
+		t.Fatalf("auto-approve did not issue the grant: grant=%v req=%+v", grant, req)
+	}
+
+	done := mustStatus(t, ctx, s, f.request.UID, GrantRequestApproved)
+	if len(done.Approvals) != 0 {
+		t.Errorf("auto-approve recorded %d level approvals, want 0", len(done.Approvals))
 	}
 }

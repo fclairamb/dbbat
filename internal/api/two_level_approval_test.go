@@ -480,13 +480,19 @@ func TestTwoLevelApprovalAPI_ReferencesPreview(t *testing.T) {
 		want    int
 	}{
 		{"server, no proposal", f.server.handleGetServerReferences, "/x", serverParams, 0},
-		{"server list emptied (server level already approved)", f.server.handleGetServerReferences,
-			"/x?access_approver_user_group_uids=", serverParams, 0},
+		{
+			"server list emptied (server level already approved)", f.server.handleGetServerReferences,
+			"/x?access_approver_user_group_uids=", serverParams, 0,
+		},
 		{"group, no proposal", f.server.handleGetServerGroupReferences, "/x", groupParams, 0},
-		{"group list emptied", f.server.handleGetServerGroupReferences,
-			"/x?access_approver_user_group_uids=", groupParams, 1},
-		{"group list kept", f.server.handleGetServerGroupReferences,
-			"/x?access_approver_user_group_uids=" + f.opsGroup.UID.String(), groupParams, 0},
+		{
+			"group list emptied", f.server.handleGetServerGroupReferences,
+			"/x?access_approver_user_group_uids=", groupParams, 1,
+		},
+		{
+			"group list kept", f.server.handleGetServerGroupReferences,
+			"/x?access_approver_user_group_uids=" + f.opsGroup.UID.String(), groupParams, 0,
+		},
 		{"server leaves", f.server.handleGetServerGroupReferences, "/x?member_uids=", groupParams, 1},
 		{"group deleted", f.server.handleGetServerGroupReferences, "/x?delete=true", groupParams, 1},
 	}
@@ -500,7 +506,15 @@ func TestTwoLevelApprovalAPI_ReferencesPreview(t *testing.T) {
 	}
 
 	body := f.editRequest(t, f.server.handleGetServerGroupReferences, http.MethodGet, "/x?delete=true", nil, groupParams)
-	entry := body["would_complete_grant_requests"].([]any)[0].(map[string]any)
+	list, ok := body["would_complete_grant_requests"].([]any)
+	if !ok || len(list) == 0 {
+		t.Fatalf("would_complete_grant_requests missing: %v", body)
+	}
+
+	entry, ok := list[0].(map[string]any)
+	if !ok {
+		t.Fatalf("completion entry is not an object: %v", list[0])
+	}
 
 	if entry["username"] != f.requester.Username || entry["server_name"] != f.target.Name {
 		t.Errorf("preview entry = %v", entry)
