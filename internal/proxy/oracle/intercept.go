@@ -1163,7 +1163,7 @@ func (s *session) endFetch(end fetchEnd) {
 // the packet boundary cut.
 //
 // The call stays pending, so row capture and the mid-stream limit checks still
-// see whatever follows, and it completes at the client's next message
+// see whatever follows, and it completes at the client's next call
 // (completeHeldFetch), its duration measured to this packet. The statement
 // clock is suspended, for at most maxFetchEndHold (heldClockStart): leaving it
 // running would let the watchdog end an idle session after every such fetch,
@@ -1185,7 +1185,8 @@ func (s *session) holdFetchEnd() {
 }
 
 // completeHeldFetch completes a call whose end of fetch was held, once the
-// client sends its next message. Takes trackerMu.
+// client sends its next call (opensCall): a Data packet that opens no call
+// leaves the hold in place. Takes trackerMu.
 func (s *session) completeHeldFetch() {
 	s.trackerMu.Lock()
 	defer s.trackerMu.Unlock()

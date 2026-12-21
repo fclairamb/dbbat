@@ -562,6 +562,7 @@ func TestSessionParksAStatementOnAnApprovalHold(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, pending.ApprovalStatus)
 	assert.Equal(t, store.ApprovalPending, *pending.ApprovalStatus)
+	assert.False(t, pending.SQLTextTruncated, "a short held statement is not flagged")
 
 	assert.Empty(t, fixture.fake.receivedRequests(),
 		"a parked statement must not reach the upstream before it is approved")
@@ -1629,4 +1630,58 @@ func TestPasswordChangeRefusedUnderFullWrite(t *testing.T) {
 	// Without a password the statement is the grant controls' business: a
 	// full-write grant allows it, as before.
 	require.NoError(t, session.validateStatement("ALTER LOGIN l DISABLE"))
+}
+
+// A DELETE sitting past the 8 KB the hold row keeps is held, and the pending
+// row says its text is cut, so an approver knows the part that fired the hold
+// is not the part they see.
+func TestHeldStatementPastEightKBIsFlaggedTruncated(t *testing.T) {
+	t.Parallel()
+
+	registry := approval.NewRegistry()
+	registered := make(chan uuid.UUID, 1)
+
+	fixture := newAuthFixtureWith(t, fixtureOptions{
+		upstreamEncryption: encryptNotSup,
+		sslMode:            "disable",
+		approvalPatterns:   []string{`(?i)DELETE`},
+		approvalDepsFor: func(dataStore *store.Store) shared.ApprovalDeps {
+			return shared.ApprovalDeps{
+				Enabled:        true,
+				Store:          dataStore,
+				Registry:       registry,
+				Logger:         testLogger(),
+				PollInterval:   100 * time.Millisecond,
+				HoldRegistered: func(uid uuid.UUID) { registered <- uid },
+			}
+		},
+	})
+
+	client, outcome := fixture.login(t, fixtureUser, fixturePassword, fixtureDBEntry)
+	require.True(t, outcome.Acked)
+
+	sql := "/*" + strings.Repeat("x", 2*maxSQLTextLen) + "*/ DELETE FROM employees"
+	require.NoError(t, client.pkt.WriteMessage(packetTypeSQLBatch, sqlBatchPayload(sql)))
+
+	var pendingUID uuid.UUID
+
+	select {
+	case pendingUID = <-registered:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the hold was never registered")
+	}
+
+	pending, err := fixture.store.GetQuery(context.Background(), pendingUID)
+	require.NoError(t, err)
+	assert.NotContains(t, pending.SQLText, "DELETE", "the hold records only the first 8 KB")
+	assert.True(t, pending.SQLTextTruncated, "the held row must say its text is cut")
+
+	approver := fixture.user.UID
+	require.True(t, registry.Resolve(approval.Decision{
+		QueryUID: pendingUID,
+		Status:   store.ApprovalDenied,
+		By:       &approver,
+		ByName:   "an approver",
+		At:       time.Now(),
+	}))
 }

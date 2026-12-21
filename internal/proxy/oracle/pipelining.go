@@ -127,7 +127,15 @@ func isGatedCall(pkt *TNSPacket) bool {
 		return false
 	}
 
-	switch TTCFunctionCode(pkt.Payload[ttcDataFlagsSize]) { //nolint:exhaustive // only the calls whose answer may be held
+	return opensCall(TTCFunctionCode(pkt.Payload[ttcDataFlagsSize]))
+}
+
+// opensCall reports whether a client Data message of this TTC message type
+// opens a call: a function message (0x03), a legacy OALL8 (0x0e) or a
+// piggyback (0x11). Every other client message type is either session setup
+// (0x01 protocol, 0x02 data types) or no call at all.
+func opensCall(code TTCFunctionCode) bool {
+	switch code { //nolint:exhaustive // only the message types that open a call
 	case TTCFuncPiggyback, TTCFuncOALL8, TTCFuncOFETCH:
 		return true
 	default:

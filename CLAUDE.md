@@ -241,7 +241,7 @@ This applies even when the current task is otherwise complete — capture the fo
 | `DBB_SLACK_NOTIFY_CHANNELS` | Named extra channels a grant definition can route to with `notify_channel`: comma-separated `key=channel` pairs, e.g. `prod=#dbbat-prod,nonprod=#dbbat-nonprod`. Keys match `^[a-z0-9][a-z0-9_-]*$`, `none` is reserved (a definition with `notify_channel: none` posts nothing, except approval holds which fall back to the default channel). Grant requests, terminations, byte notices and approval holds all follow the definition's channel; a request's follow-ups keep the channel it was first posted in. Malformed = startup failure; a stored key missing from the config only WARNs and uses the default. Keys are listed in `GET /instance` `notify_channels` | No |
 | `DBB_SLACK_SIGNING_SECRET` | Slack app signing secret; enables Approve/Deny buttons + inbound interactions endpoint. Empty = link-through-UI (no buttons). Requires the bot token. Legacy alias `DBB_SLACK_NOTIFY_SIGNING_SECRET` is also accepted; the canonical name wins if both are set. | No |
 | `DBB_SLACK_NOTIFY_APP_TOKEN` | Slack app-level token (`xapp-...`, scope `connections:write`); enables **Socket Mode** — receives Approve/Deny clicks over an outbound WebSocket instead of the inbound endpoint (for deployments Slack can't reach inbound). Requires the bot token. | No |
-| `DBB_SLACK_NOTIFY_TERMINATIONS` | Post a Slack message when dbbat ends a session on its own for a reason worth a human's attention: `statement_timeout`, `admin_terminated`, `quota_exceeded`, `database_switched` (never `grant_revoked` — already went through a human —, `grant_expired`, or `instance_lost`). Default `true`; only meaningful when `DBB_SLACK_NOTIFY_BOT_TOKEN` is set. Repeated terminations for the same (user, database, reason) within 10 minutes are coalesced into one follow-up rather than flooding the channel | No |
+| `DBB_SLACK_NOTIFY_TERMINATIONS` | Post a Slack message when dbbat ends a session on its own for a reason worth a human's attention: `statement_timeout`, `admin_terminated`, `quota_exceeded`, `database_switched` (never `grant_revoked` or `connector_role_removed` — already went through a human —, `grant_expired`, or `instance_lost`). Default `true`; only meaningful when `DBB_SLACK_NOTIFY_BOT_TOKEN` is set. Repeated terminations for the same (user, database, reason) within 10 minutes are coalesced into one follow-up rather than flooding the channel | No |
 | `DBB_SLACK_NOTIFY_SQL` | Include the (truncated, 200-char) statement text in a termination Slack message. Default `true`, mirrors `DBB_APPROVAL_SLACK_SQL` | No |
 | `DBB_SLACK_NOTIFY_BYTES_STEP` | Byte soft limit per grant: each time a grant's cumulative bytes (the quota's own aggregate, across all its connections and replicas) cross another multiple of this step, reply in the grant request's Slack thread, or post to `DBB_SLACK_NOTIFY_CHANNEL` for a grant with no request. Never blocks. A byte count or a binary size (`1GiB`); default `0` = off; negative or unparsable = startup failure. A definition's `notify_bytes_step` overrides it (`0` = off for that definition). Swept every minute on the instance heartbeat loop; `access_grants.bytes_notified_steps` is claimed with a conditional `UPDATE`, which is the cross-replica dedupe. Also writes a `grant.bytes_threshold` audit entry. Bytes count at statement completion. See `internal/store/grant_bytes_notify.go` | No |
 | `DBB_SLACK_NOTIFY_RENEWAL_WINDOW` | Auto-approved renewal threading: an auto-approved grant request that renews an earlier one (same user, database and definition lineage, controls `read_only`/`block_ddl`/`block_copy` unchanged, earlier grant still active or ended within this window) is posted as a one-line reply in the thread of the first request of the chain instead of a new top-level message. The root rolls over once it is older than the window. A Go duration; default `24h`; `0` = off; negative or malformed = startup failure. Requests needing a decision always stay top-level. Persisted in `grant_requests.slack_thread_root_uid`, whose `slack_channel`/`slack_message_ts` then hold the root's coordinates (never `chat.update` them). A `#name` channel is matched to the stored channel ID only after this process has posted to it once, so the first renewal after a restart may post top-level | No |
@@ -554,7 +554,7 @@ needs privileges the proxied role usually lacks.
 Every dbbat-initiated teardown is recorded rather than merely logged:
 `connections.termination_reason` (`statement_timeout`, `grant_expired`,
 `quota_exceeded`, `grant_revoked`, `admin_terminated`, `instance_lost`,
-`database_switched`) written
+`database_switched`, `connector_role_removed`) written
 in the same statement as `disconnected_at`, a chained `connection.terminated`
 audit entry carrying the statement, the limit and the observed duration, a
 `connection` stream event with state `terminated`, and the in-flight query row
@@ -590,7 +590,11 @@ expired (`GetActiveGrant` runs only at connect; `LimitGuard` compares
 `expires_at`, never `revoked_at`). The second arm selects this run's live
 sessions whose grant carries `revoked_at`, signals them through the same handle,
 and records `grant_revoked` — the handle's reason is authoritative over the
-sentinel, which is what keeps the two apart.
+sentinel, which is what keeps the two apart. A third arm makes the `connector`
+role an off switch for sessions already open, not only for the next one: this
+run's live sessions whose account no longer holds `connector` (an admin removed
+it, or the OIDC role sync stripped it) or was deleted are ended within one tick
+and record `connector_role_removed`.
 
 ### Security
 - User passwords: Argon2id hashed
@@ -599,8 +603,12 @@ sentinel, which is what keeps the two apart.
   with only the first 8 characters kept in clear as `key_prefix` for lookup — a
   leaked store yields no usable key. The one transient exception: a freshly
   minted key sits AES-256-GCM-encrypted in a pending device-authorization row
-  (`crypto.DeviceAuthAAD`) until the device polls for it. Keys cannot
-  create/revoke other keys
+  (`crypto.DeviceAuthAAD`) until the device polls for it. The device code that
+  redeems it is not in that row: `oauth_states.state` holds an HMAC-SHA256 of
+  it under an HKDF subkey of `DBB_KEY` (`crypto.CapabilityCodeInfo`), and the
+  same goes for the login-exchange code parked next to an encrypted web session
+  token, so the pending row holds neither the key nor the code in clear. Keys
+  cannot create/revoke other keys
 - Default admin: `admin`/`admin` (must change on first login)
 - **Roles can follow the directory**: with `DBB_OIDC_ROLE_MAPPING` set, an OIDC
   login resolves the user's roles from the ID token's groups claim on *every*

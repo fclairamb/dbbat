@@ -41,8 +41,9 @@ var mssqlBatchDDLKeywords = []string{"CREATE", "ALTER", "DROP", "TRUNCATE", "RES
 var mssqlBlockedPatterns = []string{"BACKUP", "RESTORE"}
 
 // mssqlBlockedStatements are refused whatever the grant too, but only where a
-// statement starts (see mssqlAtStatementStart), so `SELECT shutdown FROM t`
-// stays a read. They act on the whole instance, not on the database a grant
+// statement starts (see mssqlAtStatementStart) or right behind AS, so
+// `SELECT shutdown FROM t` stays a read while `CREATE PROCEDURE p AS SHUTDOWN`
+// (a body a later `EXEC p` runs) does not pass. They act on the whole instance, not on the database a grant
 // is scoped to, when the shared upstream login holds the server permission:
 //
 //   - SHUTDOWN stops the instance for every session.
@@ -50,7 +51,8 @@ var mssqlBlockedPatterns = []string{"BACKUP", "RESTORE"}
 var mssqlBlockedStatements = []string{"SHUTDOWN", "RECONFIGURE"}
 
 // mssqlReadDBCCCommands are the DBCC subcommands that only read, allowed under
-// read_only and block_ddl. Every other DBCC (SHRINKDATABASE, CHECKDB … REPAIR,
+// read_only and block_ddl. `DBCC SQLPERF(…, CLEAR)` resets instance-wide
+// statistics and is not one of them (see sqlperfClears). Every other DBCC (SHRINKDATABASE, CHECKDB … REPAIR,
 // FREEPROCCACHE, DROPCLEANBUFFERS, TRACEON …) is refused under those grants.
 var mssqlReadDBCCCommands = []string{"SHOW_STATISTICS", "USEROPTIONS", "SQLPERF", "INPUTBUFFER", "OPENTRAN"}
 
@@ -186,9 +188,16 @@ func mssqlBatchTogglesTrigger(s string) bool {
 // mssqlStatementMatcher matches any of keywords as a bare word where a
 // statement starts. The keywords are verbs that are not keywords anywhere
 // else in a statement, so this tells `SHUTDOWN` from a column named shutdown.
+//
+// Behind AS counts as a statement start too. mssqlAtStatementStart reads a
+// word after AS as an alias, but AS also closes the header of a stored
+// program (`CREATE PROCEDURE p AS SHUTDOWN`, `CREATE TRIGGER tr ON DATABASE
+// FOR CREATE_TABLE AS RECONFIGURE`), whose body runs later on `EXEC p` or the
+// event. The keywords are reserved, so `SELECT 1 AS SHUTDOWN` is not valid
+// T-SQL and no alias is lost.
 func mssqlStatementMatcher(keywords []string) func(p *useScanner) bool {
 	return func(p *useScanner) bool {
-		if !mssqlAtStatementStart(p.s, p.i) {
+		if !mssqlAtStatementStart(p.s, p.i) && !strings.EqualFold(mssqlWordBefore(p.s, p.i), "AS") {
 			return false
 		}
 
@@ -215,12 +224,48 @@ func mssqlBatchRunsAdminDBCC(s string) bool {
 
 		for _, cmd := range mssqlReadDBCCCommands {
 			if p.keyword(cmd) {
-				return false
+				return cmd == "SQLPERF" && p.sqlperfClears()
 			}
 		}
 
 		return true
 	})
+}
+
+// sqlperfClears reports whether the argument list at the scanner's position
+// (behind `DBCC SQLPERF`) holds a bare CLEAR: `DBCC SQLPERF('sys.dm_os_wait_stats',
+// CLEAR)` resets instance-wide wait statistics. Literals are stepped over; one
+// left open fails closed.
+func (p *useScanner) sqlperfClears() bool {
+	p.spaces()
+
+	if p.eof() || p.s[p.i] != '(' {
+		return false
+	}
+
+	for p.i++; !p.eof(); {
+		if end, isRun, ok := scanVerbatimRun(p.s, p.i, p.syntax); isRun {
+			if !ok {
+				return true
+			}
+
+			p.i = end
+
+			continue
+		}
+
+		if p.s[p.i] == ')' {
+			return false
+		}
+
+		if !isUseNameByte(p.s[p.i-1], p.syntax) && p.keyword("CLEAR") {
+			return true
+		}
+
+		p.i++
+	}
+
+	return false
 }
 
 // mssqlAtStatementStart reports whether a statement can start at position i
@@ -248,17 +293,12 @@ func mssqlAtStatementStart(s string, i int) bool {
 		return false
 	}
 
-	end := j
-	for j > 0 && isUseNameByte(s[j-1], SyntaxMSSQL) {
-		j--
-	}
-
-	if j == end || (j > 0 && s[j-1] == '.') {
+	word := mssqlWordBefore(s, i)
+	if word == "" {
 		// Not a word (`;`, `)`, a literal or a bracketed name), or a name part.
 		return true
 	}
 
-	word := s[j:end]
 	for _, kw := range mssqlOperandKeywords {
 		if strings.EqualFold(word, kw) {
 			return false
@@ -266,6 +306,28 @@ func mssqlAtStatementStart(s string, i int) bool {
 	}
 
 	return true
+}
+
+// mssqlWordBefore returns the bare word right behind position i of a
+// comment-normalized T-SQL batch, blanks skipped, or "" when what precedes is
+// not a bare word: punctuation, a literal, a bracketed name, or the part of a
+// qualified name (`t.as`).
+func mssqlWordBefore(s string, i int) string {
+	end := i
+	for end > 0 && isSQLSpace(s[end-1]) {
+		end--
+	}
+
+	j := end
+	for j > 0 && isUseNameByte(s[j-1], SyntaxMSSQL) {
+		j--
+	}
+
+	if j == end || (j > 0 && s[j-1] == '.') {
+		return ""
+	}
+
+	return s[j:end]
 }
 
 // mssqlBatchScan walks a comment-normalized T-SQL batch, stepping over

@@ -170,3 +170,58 @@ func TestHeldStatementCarriesTheMarker(t *testing.T) {
 		})
 	}
 }
+
+// TestPreparedPayloadIsHeld: the SQL a PREPARE carries runs at EXECUTE, so a
+// comment in it must not carry it past its hold (2026-12-21 scan, M1).
+func TestPreparedPayloadIsHeld(t *testing.T) {
+	t.Parallel()
+
+	s := controlledSession()
+	recorder := &pendingRecorder{}
+	registry := approval.NewRegistry()
+	grant := &store.Grant{Definition: &store.GrantDefinition{ApprovalPatterns: []string{`(?i)\bDELETE\s+FROM\b`}}}
+
+	s.approvalGate = shared.NewApprovalGate(shared.ApprovalDeps{
+		Enabled:      true,
+		Store:        recorder,
+		Registry:     registry,
+		Logger:       discardLogger(),
+		PollInterval: 20 * time.Millisecond,
+	}, shared.ApprovalDialectMySQL, grant, uuid.New(), nil, "appdb")
+	s.guard = shared.NewLimitGuard(nil, nil, nil)
+
+	type result struct {
+		reached bool
+		err     error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		reached, err := runOne(t, s, "PREPARE s FROM 'DELETE/**/FROM t'")
+		done <- result{reached, err}
+	}()
+
+	var pending *store.Query
+
+	require.Eventually(t, func() bool {
+		held := recorder.held()
+		if len(held) != 1 || len(registry.Pending()) != 1 {
+			return false
+		}
+
+		pending = held[0]
+
+		return true
+	}, 10*time.Second, 10*time.Millisecond)
+
+	registry.Resolve(approval.Decision{QueryUID: pending.UID, Status: store.ApprovalDenied, At: time.Now()})
+
+	select {
+	case res := <-done:
+		require.ErrorIs(t, res.err, shared.ErrApprovalDenied)
+		assert.False(t, res.reached, "a denied statement never reaches the upstream")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the denied hold never returned")
+	}
+}

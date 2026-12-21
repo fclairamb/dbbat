@@ -681,6 +681,10 @@ func (s *Server) republish(ctx context.Context, n store.EventNotification) {
 		data["dynamic_sql"] = *query.DynamicSQL
 	}
 
+	if query.SQLTextTruncated {
+		data["sql_text_truncated"] = true
+	}
+
 	if query.ResolvedBy != nil {
 		resolver := map[string]any{"uid": query.ResolvedBy.String()}
 		if u, err := s.store.GetUserByUID(ctx, *query.ResolvedBy); err == nil {

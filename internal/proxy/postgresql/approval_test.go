@@ -565,3 +565,26 @@ func TestCommentedStatementIsHeld(t *testing.T) {
 		t.Fatal("held statement never returned")
 	}
 }
+
+// TestDOBodyHeld: the statement inside a DO body runs, so a comment there must
+// not carry it past its hold (2026-12-21 scan, M1).
+func TestDOBodyHeld(t *testing.T) {
+	t.Parallel()
+
+	sess, _, st, reg := heldSession(t, []string{`(?i)\bDELETE\s+FROM\b`})
+
+	errc := make(chan error, 1)
+	go func() { errc <- sess.handleQuery(&pgproto3.Query{String: "DO $$BEGIN DELETE/**/FROM t; END$$"}) }()
+
+	pending := st.waitPending(t)
+	reg.Resolve(approval.Decision{QueryUID: pending.UID, Status: store.ApprovalDenied, ByName: "bob"})
+
+	select {
+	case err := <-errc:
+		if !errors.Is(err, shared.ErrApprovalDenied) {
+			t.Fatalf("got %v, want a denial", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("denied statement never returned")
+	}
+}

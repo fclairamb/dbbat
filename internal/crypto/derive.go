@@ -46,3 +46,17 @@ func DeriveSubkey(masterKey []byte, info string) ([]byte, error) {
 func DeriveAuditChainKey(masterKey []byte) ([]byte, error) {
 	return DeriveSubkey(masterKey, AuditChainInfo)
 }
+
+// CapabilityCodeInfo is the HKDF info string of the key that hashes the
+// one-time capability codes parked in oauth_states (device codes, login
+// exchange codes). Versioned like AuditChainInfo: changing it invalidates every
+// pending code, which expires within minutes anyway.
+const CapabilityCodeInfo = "dbbat-capability-code-v1"
+
+// DeriveCapabilityCodeKey derives the HMAC-SHA256 key under which the store
+// hashes device codes and login exchange codes before writing them, so a
+// reader of the store cannot redeem the secret parked next to them. See
+// DeriveSubkey.
+func DeriveCapabilityCodeKey(masterKey []byte) ([]byte, error) {
+	return DeriveSubkey(masterKey, CapabilityCodeInfo)
+}

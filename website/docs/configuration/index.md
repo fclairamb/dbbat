@@ -685,6 +685,7 @@ whenever it ends a session on its own for a reason worth a human's attention:
 | `quota_exceeded` | yes |
 | `database_switched` | yes — SQL Server reported a switch to a database the grant does not cover |
 | `grant_revoked` | no — already went through a human |
+| `connector_role_removed` | no — already went through a human (or a directory role sync) |
 | `grant_expired` | no — routine |
 | `instance_lost` | no — covered by infrastructure alerting elsewhere |
 

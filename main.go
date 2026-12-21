@@ -1992,6 +1992,7 @@ type escalatorAdapter struct {
 
 func (a escalatorAdapter) Schedule(ctx context.Context, hold shared.ApprovalHoldInfo) {
 	a.inner.Schedule(ctx, notify.ApprovalHold{
+		SQLTruncated:  hold.SQLTruncated,
 		Definition:    hold.Definition,
 		QueryUID:      hold.QueryUID,
 		ConnectionUID: hold.ConnectionUID,

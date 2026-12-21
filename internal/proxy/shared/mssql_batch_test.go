@@ -421,7 +421,7 @@ func TestValidateMSSQLBatch_InstanceAdminWordsAsNames(t *testing.T) {
 		"SELECT N'RECONFIGURE; DBCC SHRINKDATABASE(x)'",
 		"DECLARE @shutdown int",
 		"SELECT t.shutdown, t.dbcc FROM t",
-		"SELECT a AS shutdown FROM t",
+		"SELECT a AS [shutdown] FROM t",
 		"SELECT a FROM t WHERE shutdown = 1 AND reconfigure > 0 OR dbcc IN (1)",
 		"SELECT a FROM t JOIN shutdown s ON s.id = t.id",
 		"SELECT COALESCE(shutdown, 0) + reconfigure FROM t",
@@ -458,5 +458,87 @@ func TestMSSQLAtStatementStart(t *testing.T) {
 		{"SELECT t.select X", true},
 	} {
 		require.Equal(t, tc.want, mssqlAtStatementStart(tc.sql, len(tc.sql)-1), tc.sql)
+	}
+}
+
+// A stored program body runs later (`EXEC p`, the DDL event), so SHUTDOWN and
+// RECONFIGURE behind the AS that closes its header are refused like at a
+// statement start, under a full-write grant too.
+func TestValidateMSSQLBatch_BlocksInstanceAdminInStoredProgramBody(t *testing.T) {
+	t.Parallel()
+
+	for _, stmt := range []string{
+		"CREATE PROCEDURE p AS SHUTDOWN",
+		"CREATE PROCEDURE p AS RECONFIGURE",
+		"CREATE TRIGGER tr ON DATABASE FOR CREATE_TABLE AS SHUTDOWN",
+		"CREATE OR ALTER PROC p @x INT = 1 WITH EXECUTE AS OWNER AS reconfigure WITH OVERRIDE",
+		"ALTER FUNCTION f() RETURNS INT AS\nSHUTDOWN",
+	} {
+		for _, sql := range mssqlStatementForms(stmt) {
+			t.Run(sql, func(t *testing.T) {
+				t.Parallel()
+
+				require.ErrorIs(t, validateMSSQLWithDynamic(sql, controlGrant()), ErrMSSQLPatternBlocked)
+			})
+		}
+	}
+
+	// A bare `AS shutdown` alias is a syntax error to SQL Server (the word is
+	// reserved), so refusing it loses nothing.
+	require.ErrorIs(t, ValidateMSSQLBatch("SELECT a AS shutdown FROM t", controlGrant()), ErrMSSQLPatternBlocked)
+
+	// Positive controls: a body without them, and aliases.
+	for _, sql := range []string{
+		"CREATE PROCEDURE p AS SELECT 1",
+		"EXEC('CREATE PROCEDURE p AS SELECT 1')",
+		"SELECT name AS n FROM t",
+		"SELECT [shutdown] AS [reconfigure] FROM t",
+		"SELECT 1 AS shutdown_count",
+	} {
+		require.NoError(t, validateMSSQLWithDynamic(sql, controlGrant()), sql)
+	}
+}
+
+func TestMSSQLWordBefore(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		sql  string
+		want string
+	}{
+		{"X", ""},
+		{"p AS  X", "AS"},
+		{"t.as X", ""},
+		{"1; X", ""},
+		{"[as] X", ""},
+	} {
+		require.Equal(t, tc.want, mssqlWordBefore(tc.sql, len(tc.sql)-1), tc.sql)
+	}
+}
+
+// DBCC SQLPERF(…, CLEAR) resets instance-wide statistics: refused under the
+// restricting grants, while the reading forms stay allowed.
+func TestValidateMSSQLBatch_SQLPerfClear(t *testing.T) {
+	t.Parallel()
+
+	for _, sql := range []string{
+		"DBCC SQLPERF('sys.dm_os_wait_stats', CLEAR)",
+		"dbcc sqlperf ( 'sys.dm_os_latch_stats' , clear )",
+		"DBCC SQLPERF('a)b', CLEAR)",
+		"DBCC SQLPERF('open",
+	} {
+		require.ErrorIs(t, ValidateMSSQLBatch(sql, controlGrant(store.ControlReadOnly)), ErrReadOnlyViolation, sql)
+		require.ErrorIs(t, ValidateMSSQLBatch(sql, controlGrant(store.ControlBlockDDL)), ErrDDLBlocked, sql)
+	}
+
+	for _, sql := range []string{
+		"DBCC SQLPERF(LOGSPACE)",
+		"DBCC SQLPERF",
+		"DBCC SQLPERF('clear')",
+		"DBCC SQLPERF(@clear)",
+		"DBCC SQLPERF(LOGSPACE",
+		"DBCC SQLPERF(LOGSPACE) SELECT clear FROM t",
+	} {
+		require.NoError(t, ValidateMSSQLBatch(sql, controlGrant(store.ControlReadOnly)), sql)
 	}
 }

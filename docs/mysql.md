@@ -323,7 +323,12 @@ and checked is not marked, nor is a procedure call.
 
 The always-blocked list (`mysqlBlockedPatterns`: `SHUTDOWN`, `RESTART`, `SET GLOBAL`…) applies to every statement dbbat can read,
 including literal dynamic SQL (`PREPARE s FROM 'SHUTDOWN'`): the payload is extracted and checked
-under every grant, full write included. It does **not** reach dynamic SQL built at
+under every grant, full write included. In a statement creating a stored program
+(`CREATE [DEFINER=…] PROCEDURE|FUNCTION|TRIGGER|EVENT`), `SHUTDOWN`/`RESTART` and
+the `ALTER USER … IDENTIFIED` password change are matched anywhere in the text,
+not only at a statement start, since the body runs later on `CALL p()` or the
+event: `CREATE PROCEDURE p() SHUTDOWN` is refused. A column or literal spelling
+`restart` in such a body is refused too, which fails closed. It does **not** reach dynamic SQL built at
 run time (`PREPARE s FROM @sql`, `EXECUTE IMMEDIATE @sql`, and `EXECUTE` of a name whose `PREPARE` was opaque) under a grant without `read_only` or `block_ddl`: dbbat cannot
 tell what such a statement runs, and scanning the batch's literals for the
 keyword would not help, since the text can be assembled from `CHAR()`,

@@ -803,6 +803,22 @@ func equalFoldASCII(s, upper string) bool {
 const (
 	oracleExecuteImmediate = "EXECUTE IMMEDIATE"
 	oracleDBMSSQLParse     = "DBMS_SQL.PARSE"
+	// oracleOpenFor is `OPEN <cursor> FOR <statement>`, which opens a ref
+	// cursor over a query held in a string when <statement> is not plain SQL.
+	oracleOpenFor = "OPEN FOR"
+	// oracleXMLQuery is a call to one of the XML-generation functions that take
+	// a query as text (oracleXMLQueryFunctions), callable from a plain SELECT.
+	oracleXMLQuery = "DBMS_XMLGEN"
+)
+
+// oracleXMLQueryPackages and oracleXMLQueryFunctions are the package functions
+// whose first argument is a query the server parses and runs:
+// `DBMS_XMLGEN.GETXML('<query>')`, `DBMS_XMLGEN.NEWCONTEXT('<query>')`, and the
+// same functions of the older DBMS_XMLQUERY package. Their `CURSOR(...)`
+// overloads carry static SQL, which the outer scan already reads.
+var (
+	oracleXMLQueryPackages  = []string{"DBMS_XMLGEN", "DBMS_XMLQUERY"}
+	oracleXMLQueryFunctions = []string{"GETXML", "GETXMLTYPE", "NEWCONTEXT", "NEWCONTEXTFROMHIERARCHY"}
 )
 
 // dbmsSQLParseStatementIndex is where DBMS_SQL.PARSE takes the statement:
@@ -812,11 +828,16 @@ const dbmsSQLParseStatementIndex = 1
 // OracleDynamicSQL reads every dynamic-SQL form in an Oracle statement whose
 // text dbbat can see: `EXECUTE IMMEDIATE '<literal>'` — at the top level or
 // inside a `BEGIN … END;` block, alone or concatenated from nothing but
-// literals — and `DBMS_SQL.PARSE(c, '<literal>', …)`.
+// literals — `DBMS_SQL.PARSE(c, '<literal>', …)`, `OPEN rc FOR '<literal>'`
+// and `DBMS_XMLGEN.GETXML('<literal>')` (with GETXMLTYPE, NEWCONTEXT and the
+// DBMS_XMLQUERY spellings).
 //
 // Same three answers as the T-SQL reader: extracted payloads, an Opaque flag for
-// `EXECUTE IMMEDIATE v_stmt`, and `false` for a form dbbat could not read at all
-// or one that nests a second level.
+// `EXECUTE IMMEDIATE v_stmt`, `OPEN rc FOR v_stmt` or `DBMS_XMLGEN.GETXML(col)`,
+// and `false` for a form dbbat could not read at all or one that nests a second
+// level. `OPEN rc FOR SELECT …` and `DBMS_XMLGEN.GETXML(CURSOR(SELECT …))` are
+// not dynamic: their query is plain text of the statement and is scanned as
+// such.
 func OracleDynamicSQL(sql string) (DynamicSQL, bool) {
 	return oracleDynamicSQLAt(matchableSQL(sql, SyntaxOracle))
 }
@@ -897,11 +918,18 @@ func nestsOracleDynamicSQL(sql string) bool {
 			continue
 		}
 
-		if _, isDynamic := p.oracleDynamicKeyword(); isDynamic {
-			return true
+		kw, isDynamic := p.oracleDynamicKeyword()
+		if !isDynamic {
+			p.i++
+
+			continue
 		}
 
-		p.i++
+		// A static `OPEN c FOR SELECT …` or `GETXML(CURSOR(…))` in the payload
+		// is plain SQL, scanned on from here; anything else nests.
+		if _, outcome := p.oracleDynamicArgument(kw); outcome != dynamicNotDynamic {
+			return true
+		}
 	}
 
 	return false
@@ -913,9 +941,9 @@ func nestsOracleDynamicSQL(sql string) bool {
 // A `.` in front is tolerated for DBMS_SQL, because `SYS.DBMS_SQL.PARSE` is how
 // the package is routinely qualified.
 func (p *useScanner) oracleDynamicKeyword() (string, bool) {
-	// Cheap gate: both forms start with E or D, and this runs at every byte of
-	// every statement on the protocol.
-	if c := p.s[p.i]; c != 'E' && c != 'e' && c != 'D' && c != 'd' {
+	// Cheap gate: every form starts with E, D or O, and this runs at every byte
+	// of every statement on the protocol.
+	if c := p.s[p.i]; c != 'E' && c != 'e' && c != 'D' && c != 'd' && c != 'O' && c != 'o' {
 		return "", false
 	}
 
@@ -924,6 +952,22 @@ func (p *useScanner) oracleDynamicKeyword() (string, bool) {
 	}
 
 	saved := p.i
+
+	if p.keyword("OPEN") {
+		if p.openForCursor() {
+			return oracleOpenFor, true
+		}
+
+		p.i = saved
+
+		return "", false
+	}
+
+	if p.xmlQueryFunction() {
+		return oracleXMLQuery, true
+	}
+
+	p.i = saved
 
 	if p.keyword("EXECUTE") {
 		p.spaces()
@@ -958,13 +1002,201 @@ func (p *useScanner) oracleDynamicKeyword() (string, bool) {
 	return "", false
 }
 
+// openForCursor consumes the `<cursor> FOR` that follows an `OPEN` keyword and
+// reports whether it was there. The cursor is a PL/SQL name, optionally a bind
+// (`:rc`), qualified, or quoted. `OPEN c;` and `OPEN c(1);` (a static cursor)
+// are not this form.
+func (p *useScanner) openForCursor() bool {
+	p.spaces()
+
+	if !p.eof() && p.s[p.i] == ':' {
+		p.i++
+	}
+
+	if !p.plsqlName() {
+		return false
+	}
+
+	for {
+		p.spaces()
+
+		if p.eof() || p.s[p.i] != '.' {
+			break
+		}
+
+		p.i++
+
+		p.spaces()
+
+		if !p.plsqlName() {
+			return false
+		}
+	}
+
+	return p.keyword("FOR")
+}
+
+// plsqlName consumes one bare or double-quoted name part.
+func (p *useScanner) plsqlName() bool {
+	if p.eof() {
+		return false
+	}
+
+	if p.s[p.i] == '"' {
+		_, ok := p.delimited('"')
+
+		return ok
+	}
+
+	start := p.i
+	for p.i < len(p.s) && isUseNameByte(p.s[p.i], p.syntax) {
+		p.i++
+	}
+
+	return p.i > start
+}
+
+// xmlQueryFunction consumes `DBMS_XMLGEN.<function>` (or DBMS_XMLQUERY) for
+// one of the functions that take a query as text, and reports whether it was
+// there. A `.` in front is tolerated by the caller, so `SYS.DBMS_XMLGEN` is
+// recognized too. It consumes nothing when the form is not there.
+func (p *useScanner) xmlQueryFunction() bool {
+	saved := p.i
+
+	for _, pkg := range oracleXMLQueryPackages {
+		if !p.keyword(pkg) {
+			continue
+		}
+
+		p.spaces()
+
+		if !p.eof() && p.s[p.i] == '.' {
+			p.i++
+
+			p.spaces()
+
+			for _, fn := range oracleXMLQueryFunctions {
+				if p.keyword(fn) {
+					return true
+				}
+			}
+		}
+
+		break
+	}
+
+	p.i = saved
+
+	return false
+}
+
 // oracleDynamicArgument reads the statement text the keyword just consumed runs.
 func (p *useScanner) oracleDynamicArgument(kw string) (string, dynamicOutcome) {
-	if kw == oracleDBMSSQLParse {
+	switch kw {
+	case oracleDBMSSQLParse:
 		return p.dbmsSQLParseStatement()
+	case oracleOpenFor:
+		return p.openForStatement()
+	case oracleXMLQuery:
+		return p.xmlQueryStatement()
 	}
 
 	return p.oracleStatementValue()
+}
+
+// openForStatement reads what follows `OPEN <cursor> FOR`. A query written in
+// place (`SELECT …`, `WITH …`, or one in parentheses) is plain SQL of the
+// statement and is left for the outer scan; a string expression is the
+// dynamic form, readable when it folds to a literal and opaque otherwise.
+func (p *useScanner) openForStatement() (string, dynamicOutcome) {
+	p.spaces()
+
+	if p.eof() {
+		return "", dynamicUnreadable
+	}
+
+	start := p.i
+	depth := 0
+
+	for !p.eof() && p.s[p.i] == '(' {
+		p.i++
+		depth++
+
+		p.spaces()
+	}
+
+	if p.atKeyword("SELECT") || p.atKeyword("WITH") {
+		p.i = start
+
+		return "", dynamicNotDynamic
+	}
+
+	// Brackets around anything else are a string expression: `('a' || 'b')`.
+	text, outcome := p.oracleStatementValue()
+	if depth == 0 || outcome != dynamicReadable {
+		return text, outcome
+	}
+
+	// The literal folded inside the brackets is the whole statement only if
+	// the brackets close right after it and nothing is concatenated outside:
+	// `('SELECT …') || v` is built at run time.
+	for ; depth > 0; depth-- {
+		p.spaces()
+
+		if p.eof() || p.s[p.i] != ')' {
+			return "", dynamicUndecidable
+		}
+
+		p.i++
+	}
+
+	saved := p.i
+
+	p.spaces()
+
+	if !p.eof() && p.s[p.i] == '|' {
+		return "", dynamicUndecidable
+	}
+
+	p.i = saved
+
+	return text, dynamicReadable
+}
+
+// xmlQueryStatement reads the first argument of a DBMS_XMLGEN query function,
+// positional or named. `CURSOR(…)` is static SQL and is left for the outer
+// scan; a string expression is the query, readable when it folds to a literal
+// and opaque otherwise — a column or a context handle is as run-time as a
+// variable, and `GETXML(q) FROM queries` runs whatever the table holds.
+func (p *useScanner) xmlQueryStatement() (string, dynamicOutcome) {
+	p.spaces()
+
+	if p.eof() || p.s[p.i] != '(' {
+		// The function named without a call: nothing runs here.
+		return "", dynamicNotDynamic
+	}
+
+	p.i++
+
+	p.spaces()
+
+	p.plsqlArgumentName()
+
+	if p.atKeyword("CURSOR") {
+		return "", dynamicNotDynamic
+	}
+
+	return p.oracleStatementValue()
+}
+
+// atKeyword reports whether kw starts at the scanner's position as a whole
+// word. It does not consume.
+func (p *useScanner) atKeyword(kw string) bool {
+	saved := p.i
+	found := p.keyword(kw)
+	p.i = saved
+
+	return found
 }
 
 // oracleStatementValue reads a PL/SQL statement expression: a literal, or a

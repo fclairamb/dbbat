@@ -84,11 +84,12 @@ type PendingTermination struct {
 	ConnectionUID uuid.UUID `bun:"connection_uid"`
 
 	// Reason is the vocabulary value to record — TerminationAdminTerminated for
-	// a requested termination, TerminationGrantRevoked for the revocation arm.
+	// a requested termination, TerminationGrantRevoked for the revocation arm,
+	// TerminationConnectorRoleRemoved for the role arm.
 	Reason string `bun:"reason"`
 
 	// RequestedBy is the requesting admin's username, empty for the revocation
-	// arm (nobody asked for *this session* to end; a grant was withdrawn).
+	// and role arms (nobody asked for *this session* to end; a grant was withdrawn).
 	RequestedBy string `bun:"requested_by"`
 
 	// Detail is the requesting admin's free text, empty when they gave none.
@@ -96,7 +97,7 @@ type PendingTermination struct {
 }
 
 // PendingTerminations returns the sessions owned by *this run* that should be
-// torn down, from the two sources that can ask for it.
+// torn down, from the three sources that can ask for it.
 //
 // The first arm is the terminate endpoint's request row. The second is the fix
 // for a correctness bug in shipped code: revoking a grant only ever signaled
@@ -113,9 +114,16 @@ type PendingTermination struct {
 // registry for somebody else's uid would find nothing anyway, but asking for it
 // is how a poll turns into a store-wide scan.
 //
+// The third arm is the connector role's off switch for sessions already open.
+// shared.RequireConnector refuses an account without the role at
+// authentication, but users.roles is only ever written (handleUpdateUser, the
+// OIDC role sync): nothing signals a session that is already live. This arm
+// selects this run's live sessions whose account no longer holds connector, or
+// is gone (soft-deleted), and records connector_role_removed.
+//
 // Cost: the first arm is served by idx_connections_terminate_requested, partial
 // on exactly its predicate, so it reads the handful of rows that are actually
-// pending. The second is bounded by the live sessions in the store
+// pending. The second and third are bounded by the live sessions in the store
 // (idx_connections_open_uid, partial on disconnected_at IS NULL) — the same
 // bound the crash reconcile and the chain-stamp refresh already accept.
 func (s *Store) PendingTerminations(ctx context.Context) ([]PendingTermination, error) {
@@ -144,11 +152,24 @@ func (s *Store) PendingTerminations(ctx context.Context) ([]PendingTermination, 
 		  JOIN access_grants g ON g.uid = c.grant_uid
 		 WHERE c.run_id = ?
 		   AND c.disconnected_at IS NULL
-		   AND g.revoked_at IS NOT NULL`
+		   AND g.revoked_at IS NOT NULL
+		UNION ALL
+		SELECT c.uid AS connection_uid,
+		       ? AS reason,
+		       '' AS requested_by,
+		       '' AS detail
+		  FROM connections c
+		  LEFT JOIN users u ON u.uid = c.user_id
+		 WHERE c.run_id = ?
+		   AND c.disconnected_at IS NULL
+		   AND (u.uid IS NULL
+		        OR u.deleted_at IS NOT NULL
+		        OR NOT COALESCE(? = ANY(u.roles), false))`
 
 	err := s.db.NewRaw(query,
 		TerminationAdminTerminated, s.runID,
-		TerminationGrantRevoked, s.runID).
+		TerminationGrantRevoked, s.runID,
+		TerminationConnectorRoleRemoved, s.runID, RoleConnector).
 		Scan(ctx, &pending)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the pending session terminations: %w", err)

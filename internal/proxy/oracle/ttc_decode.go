@@ -2396,8 +2396,11 @@ func compressedRowDataStartAt(data []byte, at, numCols int) int {
 //	06 · flags · numRequests ub2 · iteration ub4 · numIters ub4 · bufferLen ub2
 //	   · bitVectorLen ub4 · [repeated length ub1 · bit vector] · rxhrid ub4 · 07
 //
-// numRequests is the column count and must be the describe's; a bit vector of
-// the wrong length, or one naming no column, fails the read. A non-zero rxhrid
+// numRequests is the describe's column count, or, behind a bit vector, the
+// number of columns that vector names: JDBC thin (dbeaver.pcapng) and
+// python-oracledb (python_thin.pcapng, go_ora_cursor_learning_18c.pcapng's
+// 36-column fetch) both send it so. A bit vector of the wrong length, or one
+// naming no column, fails the read. A non-zero rxhrid
 // (a chunked row id this package has never seen) fails it too, so the caller's
 // older scan answers instead.
 func compressedContinuationRowStart(data []byte, numCols int) (int, []int, bool) {
@@ -2419,10 +2422,6 @@ func compressedContinuationRowStart(data []byte, numCols int) (int, []int, bool)
 		pos += n
 	}
 
-	if fields[0] != numCols {
-		return 0, nil, false
-	}
-
 	active := allColumns(numCols)
 
 	if bitVectorLen := fields[4]; bitVectorLen > 0 {
@@ -2438,6 +2437,10 @@ func compressedContinuationRowStart(data []byte, numCols int) (int, []int, bool)
 		}
 
 		pos += bitVectorLen
+	}
+
+	if fields[0] != numCols && fields[0] != len(active) {
+		return 0, nil, false
 	}
 
 	rxhrid, n := readCompressedInt(data[pos:])
@@ -2868,7 +2871,19 @@ func parseContinuationRowsTo(
 		copy(prev, prevRow)
 	}
 
-	return parseRowStreamTo(payload, headerEnd+1, numCols, activeCols, prev, colTypes, shape, lob)
+	// The scan only guesses where the rows start: when the packet opens inside
+	// a long value (a small SDU cutting a 4000-byte VARCHAR2), the 0x07 it
+	// takes and the "rows" behind it are that value's bytes, which a grant
+	// holder chooses. Such a stream can parse cleanly up to a forged ORA-01403
+	// status closing the packet, so it is never clean: its rows stay
+	// best-effort captures, and a status object behind them can at most be held
+	// (readFetchEnd). Only a walked header — fetchRowDataStart or
+	// compressedContinuationRowStart — places a row stream that can prove an
+	// end of fetch.
+	rows, end := parseRowStreamTo(payload, headerEnd+1, numCols, activeCols, prev, colTypes, shape, lob)
+	end.clean = false
+
+	return rows, end
 }
 
 // decodeRowValue decodes a single captured column value by its TTC type. NUMBER

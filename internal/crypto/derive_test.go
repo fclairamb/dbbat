@@ -84,3 +84,31 @@ func TestDeriveSubkeyRejectsBadInput(t *testing.T) {
 		t.Errorf("DeriveSubkey(empty info) error = %v, want ErrEmptyDeriveInfo", err)
 	}
 }
+
+// TestDeriveCapabilityCodeKeySeparation: the capability-code key is neither the
+// master key nor the audit-chain key, so one leaking says nothing of the other.
+func TestDeriveCapabilityCodeKeySeparation(t *testing.T) {
+	t.Parallel()
+
+	codeKey, err := DeriveCapabilityCodeKey(katMasterKey)
+	if err != nil {
+		t.Fatalf("DeriveCapabilityCodeKey() error = %v", err)
+	}
+
+	chain, err := DeriveAuditChainKey(katMasterKey)
+	if err != nil {
+		t.Fatalf("DeriveAuditChainKey() error = %v", err)
+	}
+
+	if len(codeKey) != 32 {
+		t.Errorf("len(codeKey) = %d, want 32", len(codeKey))
+	}
+
+	if bytes.Equal(codeKey, chain) || bytes.Equal(codeKey, katMasterKey) {
+		t.Error("capability-code key must differ from the chain key and the master key")
+	}
+
+	if _, err := DeriveCapabilityCodeKey([]byte("short")); err == nil {
+		t.Error("DeriveCapabilityCodeKey() accepted a short master key")
+	}
+}

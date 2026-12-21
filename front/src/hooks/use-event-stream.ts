@@ -42,6 +42,8 @@ export interface StreamEventData {
   approval_pattern?: string;
   /** `opaque` when the statement carries dynamic SQL dbbat could not read. */
   dynamic_sql?: string;
+  /** True when `sql_text` is only the first 8 KB of a longer statement. */
+  sql_text_truncated?: boolean;
   resolution_reason?: string;
   resolved_at?: string;
   resolved_by?: { uid?: string; username?: string; display_name?: string };

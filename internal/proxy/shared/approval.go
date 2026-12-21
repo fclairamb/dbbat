@@ -96,6 +96,7 @@ type ApprovalHoldInfo struct {
 	Username      string
 	DatabaseName  string
 	SQL           string
+	SQLTruncated  bool
 	Pattern       string
 	StartedAt     time.Time
 }
@@ -436,32 +437,60 @@ func (c *CompiledApprovalPatterns) Match(sql string) (string, bool) {
 // pattern written against what /queries shows keeps matching, and a comment
 // between keywords no longer evades it. A comment that merely contains the
 // pattern text still matches through the raw text, and is held.
+//
+// The same passes then run over every payload the statement carries for the
+// database to run later (approvalPayloads): the dynamic SQL the grant controls
+// decode, and the code of a PostgreSQL DO. A payload found but not readable
+// holds the statement whatever the patterns say (ApprovalUnreadablePayload).
 func (c *CompiledApprovalPatterns) MatchDialect(sql string, dialect ApprovalDialect) (string, bool) {
 	if c == nil {
 		return "", false
 	}
 
-	normalized := NormalizeSQL(sql)
-	stripped, hasStripped := approvalMatchableSQL(sql, dialect)
-	statements := approvalStatements(sql, dialect)
+	texts := approvalTexts(sql, dialect)
+
+	payloads, readable := approvalPayloads(sql, dialect)
+	for _, payload := range payloads {
+		texts = append(texts, approvalTexts(payload, dialect)...)
+	}
 
 	for _, e := range c.entries {
 		if e.Regexp == nil {
 			continue
 		}
 
-		if e.Regexp.MatchString(normalized) || (hasStripped && e.Regexp.MatchString(stripped)) {
-			return e.Pattern, true
+		if !readable {
+			// A payload dbbat found but could not read (a DO body that does
+			// not lex) is held: the statement it hides is unknown.
+			return ApprovalUnreadablePayload, true
 		}
 
-		for _, stmt := range statements {
-			if e.Regexp.MatchString(stmt) {
+		for _, text := range texts {
+			if e.Regexp.MatchString(text) {
 				return e.Pattern, true
 			}
 		}
 	}
 
 	return "", false
+}
+
+// ApprovalUnreadablePayload is the pattern recorded on a hold placed because
+// a payload approval patterns must see could not be read: a PostgreSQL DO
+// whose body does not lex, or whose code string is not a plain literal.
+const ApprovalUnreadablePayload = "(unreadable DO body: held fail-closed)"
+
+// approvalTexts is every text approval patterns are tested against for one
+// statement: the NormalizeSQL text, its comment-stripped copy when it differs,
+// and each of its statements where the dialect splits soundly.
+func approvalTexts(sql string, dialect ApprovalDialect) []string {
+	texts := []string{NormalizeSQL(sql)}
+
+	if stripped, ok := approvalMatchableSQL(sql, dialect); ok {
+		texts = append(texts, stripped)
+	}
+
+	return append(texts, approvalStatements(sql, dialect)...)
 }
 
 // approvalStatements is the third set of texts approval patterns are tested
@@ -496,8 +525,10 @@ func approvalStatements(sql string, dialect ApprovalDialect) []string {
 }
 
 // startAnchorPrefix matches the leading inline flag groups of a pattern
-// (`(?i)`, `(?is)`, `(?-s)`…) followed by a start anchor (`^` or `\A`).
-var startAnchorPrefix = regexp.MustCompile(`^(?:\(\?[a-zA-Z-]*\))*(?:\^|\\A)`)
+// (`(?i)`, `(?is)`, `(?-s)`…) and group openers (`(`, `(?:`, `(?i:`,
+// `(?P<name>`) followed by a start anchor (`^` or `\A`).
+var startAnchorPrefix = regexp.MustCompile(
+	`^(?:\(\?[a-zA-Z-]*\)|\((?:\?(?:[a-zA-Z-]*:|P?<[A-Za-z0-9_]*>))?)*(?:\^|\\A)`)
 
 // ApprovalPatternStartAnchoredWarning is the warning the validate-patterns
 // endpoint returns for a pattern ApprovalPatternStartAnchored flags.
@@ -519,6 +550,9 @@ func ApprovalPatternStartAnchored(pattern string) bool {
 type HoldRequest struct {
 	// SQL is the statement text, as it will be persisted and shown.
 	SQL string
+	// SQLTruncated is true when SQL is the first bytes of a longer statement:
+	// the full text was matched against the patterns but is not shown.
+	SQLTruncated bool
 	// Params are the bind parameters, known at Execute time (not at Parse
 	// time — which is exactly why the PostgreSQL gate hooks Execute).
 	Params *store.QueryParameters
@@ -568,11 +602,12 @@ func (g *ApprovalGate) Hold(ctx context.Context, req HoldRequest) (uuid.UUID, er
 	// Persist first: the held statement must be visible in /queries and
 	// addressable by UID *while* it hangs, not only once it resolves.
 	pending, err := g.deps.Store.CreatePendingQuery(ctx, &store.Query{
-		ConnectionID: g.connectionUID,
-		SQLText:      req.SQL,
-		Parameters:   req.Params,
-		ExecutedAt:   startedAt,
-		DynamicSQL:   req.DynamicSQL,
+		ConnectionID:     g.connectionUID,
+		SQLText:          req.SQL,
+		SQLTextTruncated: req.SQLTruncated,
+		Parameters:       req.Params,
+		ExecutedAt:       startedAt,
+		DynamicSQL:       req.DynamicSQL,
 	}, req.Pattern)
 	if err != nil {
 		g.log(ctx, "failed to persist pending approval", slog.Any("error", err))
@@ -606,6 +641,7 @@ func (g *ApprovalGate) Hold(ctx context.Context, req HoldRequest) (uuid.UUID, er
 			Username:      g.username,
 			DatabaseName:  g.databaseName,
 			SQL:           req.SQL,
+			SQLTruncated:  req.SQLTruncated,
 			Pattern:       req.Pattern,
 			StartedAt:     startedAt,
 		})
@@ -742,6 +778,10 @@ func (g *ApprovalGate) publishPending(ctx context.Context, pending *store.Query,
 
 	if req.DynamicSQL != nil {
 		data["dynamic_sql"] = *req.DynamicSQL
+	}
+
+	if req.SQLTruncated {
+		data["sql_text_truncated"] = true
 	}
 
 	g.deps.Broker.Publish(events.ConnectionQueriesTopic(g.connectionUID.String()), events.EventApprovalPending, data)

@@ -50,6 +50,11 @@ type Store struct {
 	// never written anywhere. Empty disables chaining. See chain.go.
 	chainKey []byte
 
+	// codeKey is the HMAC key under which device codes and login exchange
+	// codes are hashed before they land in oauth_states — another HKDF subkey
+	// of the master key. See capability_code.go.
+	codeKey []byte
+
 	// queryRetention is the configured DBB_RETENTION_QUERIES_DELETE_AFTER — the
 	// *statement* window, never the ledger window DBB_RETENTION_CONNECTIONS_DELETE_AFTER
 	// governs. The sweep itself takes both windows as arguments
@@ -180,14 +185,26 @@ func New(ctx context.Context, dsn string, opts ...Options) (*Store, error) {
 	}
 
 	if len(options.EncryptionKey) > 0 {
-		chainKey, err := crypto.DeriveAuditChainKey(options.EncryptionKey)
-		if err != nil {
-			_ = db.Close()
-
-			return nil, fmt.Errorf("failed to derive the audit chain key: %w", err)
+		// Each purpose gets its own HKDF subkey of the master key: the
+		// audit/query chain MAC key and the capability-code hashing key.
+		subkeys := []struct {
+			dst  *[]byte
+			info string
+		}{
+			{&s.chainKey, crypto.AuditChainInfo},
+			{&s.codeKey, crypto.CapabilityCodeInfo},
 		}
 
-		s.chainKey = chainKey
+		for _, sk := range subkeys {
+			key, err := crypto.DeriveSubkey(options.EncryptionKey, sk.info)
+			if err != nil {
+				_ = db.Close()
+
+				return nil, fmt.Errorf("failed to derive the %s key: %w", sk.info, err)
+			}
+
+			*sk.dst = key
+		}
 	}
 
 	// Drop-then-migrate is one schema change, so it happens under a single hold

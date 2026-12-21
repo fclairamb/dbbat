@@ -2513,10 +2513,16 @@ func (s *session) interceptClientMessage(pkt *TNSPacket) (blocked bool) {
 	// oerSummary.CallNumber.
 	named := s.observeClientCallNumber(ttcPayload)
 
-	// A client message is the proof the reply before it has ended, so a held
-	// end of fetch was the end: the call completes here, on the same evidence
-	// enforceMidStreamLimits answers a held refusal on. See holdFetchEnd.
-	s.completeHeldFetch()
+	// A new call is the proof the reply before it has ended, so a held end of
+	// fetch was the end: the call completes here, on the same evidence
+	// enforceMidStreamLimits answers a held refusal on. Only a message that
+	// opens a call counts: any other Data packet proves nothing about the
+	// response (a raw TNS client can send one while it still streams), so the
+	// hold stands and maxFetchEndHold bounds it. Break and reset markers are
+	// not Data packets and never reach here. See holdFetchEnd.
+	if opensCall(funcCode) {
+		s.completeHeldFetch()
+	}
 
 	// The client's own define block is the only place the LOB reading of the
 	// rows about to arrive is stated, so it is read here, before the frame is

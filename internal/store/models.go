@@ -774,6 +774,13 @@ type Query struct {
 	// and sealed by the query chain — see queryChainPayload.
 	DynamicSQL *string `bun:"dynamic_sql" json:"dynamic_sql,omitempty"`
 
+	// SQLTextTruncated is true when SQLText is only the first bytes of a longer
+	// statement (the proxies cap stored text at 8 KB). Approval patterns are
+	// matched against the full text, so a held statement whose trigger sits
+	// past the cut shows an approver only its harmless prefix: this flag lets
+	// every surface say so. Omitted from JSON when false.
+	SQLTextTruncated bool `bun:"sql_text_truncated,notnull,default:false" json:"sql_text_truncated,omitempty"`
+
 	// Tamper-evidence: this statement's position in its *connection's* chain,
 	// and the HMAC sealing its immutable identity (uid, connection, position,
 	// SQL text, parameters, executed_at) plus PrevMAC. The outcome columns

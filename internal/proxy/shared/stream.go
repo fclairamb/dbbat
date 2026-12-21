@@ -112,6 +112,10 @@ func (p *StreamPublisher) Query(queryUID uuid.UUID, q *store.Query) {
 		data["dynamic_sql"] = *q.DynamicSQL
 	}
 
+	if q.SQLTextTruncated {
+		data["sql_text_truncated"] = true
+	}
+
 	p.stampApproval(data, queryUID, q)
 
 	p.broker.Publish(events.ConnectionQueriesTopic(p.connectionUID.String()), events.EventQuery, data)
