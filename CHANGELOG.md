@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.39.1](https://github.com/fclairamb/dbbat/compare/v0.39.0...v0.39.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/go-mysql-org/go-mysql to v1.17.1 ([#612](https://github.com/fclairamb/dbbat/issues/612)) ([2dc4399](https://github.com/fclairamb/dbbat/commit/2dc4399a0871d3374d9b03ac129845c030b2e355))
+* **security:** close approval-hold, Oracle dynamic SQL and session gaps from the 2026-12-21 scan ([#615](https://github.com/fclairamb/dbbat/issues/615)) ([b6b24f8](https://github.com/fclairamb/dbbat/commit/b6b24f8d530650a86006a146e2b593151dddefd9))
+
 ## [0.39.0](https://github.com/fclairamb/dbbat/compare/v0.38.0...v0.39.0) (2026-12-17)
 
 
