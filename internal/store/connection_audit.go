@@ -122,6 +122,12 @@ const (
 	// could not, and ends the session before a later statement is recorded
 	// against the wrong database.
 	TerminationDatabaseSwitched = "database_switched"
+	// TerminationConnectorRoleRemoved — the session's account no longer holds
+	// the connector role (an admin removed it, or a directory role sync
+	// stripped it), or the account itself was deleted. The role is checked at
+	// authentication; this is what makes it the off switch for the sessions
+	// the account already had open too.
+	TerminationConnectorRoleRemoved = "connector_role_removed"
 )
 
 // ValidTerminationReasons is the closed vocabulary above, for validation and
@@ -134,6 +140,7 @@ var ValidTerminationReasons = []string{
 	TerminationAdminTerminated,
 	TerminationInstanceLost,
 	TerminationDatabaseSwitched,
+	TerminationConnectorRoleRemoved,
 }
 
 // SessionAuditEventTypes are the audit events one *session* produces, as opposed

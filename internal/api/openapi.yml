@@ -7236,6 +7236,7 @@ components:
             - admin_terminated
             - instance_lost
             - database_switched
+            - connector_role_removed
           description: >-
             Why *dbbat* ended this session, when dbbat is what ended it. Absent
             — the ordinary case — means the client or the network did.
@@ -7243,7 +7244,9 @@ components:
             `instance_lost` means nobody ended it — the process serving it died
             and the crash reconcile closed the row on its behalf;
             `database_switched` means SQL Server reported the session moved to
-            a database its grant does not cover.
+            a database its grant does not cover; `connector_role_removed` means
+            the account lost the connector role (or was deleted) while the
+            session was open.
         upstream_tls:
           type: boolean
           description: >-

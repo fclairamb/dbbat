@@ -22,6 +22,11 @@ Each user carries one or more roles. Roles are **additive**.
 
 A user can have multiple roles (e.g. `["admin", "connector"]` so an admin can also connect through the proxy).
 
+Removing `connector` from an account (or deleting it) is how you lock it out of
+every database at once: new proxy sessions are refused, and the sessions it
+already has open end within a couple of seconds, on every replica, recorded with
+the termination reason `connector_role_removed`.
+
 ## Creating Users
 
 Create a new user via the REST API. **Admin role required.**

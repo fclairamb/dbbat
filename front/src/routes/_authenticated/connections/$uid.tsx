@@ -73,6 +73,8 @@ function terminationReasonLabel(reason: string): string {
       return "The dbbat process serving this session stopped; the row was closed by the crash reconcile";
     case "database_switched":
       return "The session switched to a database its grant does not cover";
+    case "connector_role_removed":
+      return "The account lost the connector role (or was deleted) mid-session";
     default:
       return reason;
   }

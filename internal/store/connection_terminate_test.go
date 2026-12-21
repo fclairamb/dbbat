@@ -228,6 +228,156 @@ func TestPendingTerminations_RevokedGrant(t *testing.T) {
 	}
 }
 
+// pollPending runs PendingTerminations and indexes the result by connection.
+func pollPending(t *testing.T, ctx context.Context, s *Store) map[uuid.UUID]PendingTermination {
+	t.Helper()
+
+	pending, err := s.PendingTerminations(ctx)
+	if err != nil {
+		t.Fatalf("PendingTerminations() error = %v", err)
+	}
+
+	return pendingByUID(pending)
+}
+
+// TestPendingTerminations_ConnectorRoleRemoved is the third arm: the connector
+// role is checked at authentication only, so without this arm an account an
+// admin "turned off" kept every session it already had open.
+func TestPendingTerminations_ConnectorRoleRemoved(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s := setupTestStore(t)
+
+	user, db := createTestUserAndDatabase(t, ctx, s, "pendrole")
+
+	conn, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.5")
+	if err != nil {
+		t.Fatalf("CreateConnection() error = %v", err)
+	}
+
+	if _, ok := pollPending(t, ctx, s)[conn.UID]; ok {
+		t.Fatal("a session whose account holds connector must not be pending termination")
+	}
+
+	if err := s.UpdateUser(ctx, user.UID, UserUpdate{Roles: []string{RoleViewer}}); err != nil {
+		t.Fatalf("UpdateUser() error = %v", err)
+	}
+
+	got, ok := pollPending(t, ctx, s)[conn.UID]
+	if !ok {
+		t.Fatal("PendingTerminations() did not return the session of an account that lost connector")
+	}
+
+	if got.Reason != TerminationConnectorRoleRemoved {
+		t.Errorf("reason = %q, want %q", got.Reason, TerminationConnectorRoleRemoved)
+	}
+
+	if got.RequestedBy != "" || got.Detail != "" {
+		t.Errorf("requested_by = %q, detail = %q, want both empty", got.RequestedBy, got.Detail)
+	}
+}
+
+// TestPendingTerminations_ConnectorRoleKept is the positive control: changing
+// an account's other roles leaves its sessions alone.
+func TestPendingTerminations_ConnectorRoleKept(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s := setupTestStore(t)
+
+	user, db := createTestUserAndDatabase(t, ctx, s, "pendkeep")
+
+	conn, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.6")
+	if err != nil {
+		t.Fatalf("CreateConnection() error = %v", err)
+	}
+
+	if err := s.UpdateUser(ctx, user.UID, UserUpdate{Roles: []string{RoleViewer, RoleConnector}}); err != nil {
+		t.Fatalf("UpdateUser() error = %v", err)
+	}
+
+	if _, ok := pollPending(t, ctx, s)[conn.UID]; ok {
+		t.Fatal("a session whose account still holds connector must not be pending termination")
+	}
+}
+
+// TestPendingTerminations_ConnectorRoleRemovedClosedOrOtherRun: a closed
+// session, or one another run serves, is never returned by the role arm.
+func TestPendingTerminations_ConnectorRoleRemovedClosedOrOtherRun(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s := setupTestStore(t)
+
+	user, db := createTestUserAndDatabase(t, ctx, s, "pendroleclosed")
+
+	closed, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.7")
+	if err != nil {
+		t.Fatalf("CreateConnection() error = %v", err)
+	}
+
+	if err := s.CloseConnection(ctx, closed.UID); err != nil {
+		t.Fatalf("CloseConnection() error = %v", err)
+	}
+
+	remote, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.8")
+	if err != nil {
+		t.Fatalf("CreateConnection() error = %v", err)
+	}
+
+	if _, err := s.db.NewUpdate().
+		Model((*Connection)(nil)).
+		Where("uid = ?", remote.UID).
+		Set("run_id = ?", uuid.NewString()).
+		Exec(ctx); err != nil {
+		t.Fatalf("failed to reassign the connection's run: %v", err)
+	}
+
+	if err := s.UpdateUser(ctx, user.UID, UserUpdate{Roles: []string{RoleViewer}}); err != nil {
+		t.Fatalf("UpdateUser() error = %v", err)
+	}
+
+	pending := pollPending(t, ctx, s)
+
+	if _, ok := pending[closed.UID]; ok {
+		t.Error("PendingTerminations() returned a closed session")
+	}
+
+	if _, ok := pending[remote.UID]; ok {
+		t.Error("PendingTerminations() returned a session owned by another run")
+	}
+}
+
+// TestPendingTerminations_DeletedUser: an account deleted while its session is
+// open is as gone as one without connector.
+func TestPendingTerminations_DeletedUser(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s := setupTestStore(t)
+
+	user, db := createTestUserAndDatabase(t, ctx, s, "penddeleted")
+
+	conn, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.9")
+	if err != nil {
+		t.Fatalf("CreateConnection() error = %v", err)
+	}
+
+	if err := s.DeleteUser(ctx, user.UID); err != nil {
+		t.Fatalf("DeleteUser() error = %v", err)
+	}
+
+	got, ok := pollPending(t, ctx, s)[conn.UID]
+	if !ok {
+		t.Fatal("PendingTerminations() did not return the session of a deleted account")
+	}
+
+	if got.Reason != TerminationConnectorRoleRemoved {
+		t.Errorf("reason = %q, want %q", got.Reason, TerminationConnectorRoleRemoved)
+	}
+}
+
 // TestRequestConnectionTermination_ClosedSession verifies "already closed" is
 // its own answer, distinct from "no such session" — the API maps them to 409
 // and 404.

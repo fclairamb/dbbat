@@ -21,7 +21,7 @@ const goroutineNameTerminationNotify = "termination-notify"
 
 // terminationNotifyReasons is the closed set of Termination.Reason values
 // worth a human's attention on Slack. The rest already went through a human
-// (grant_revoked), are routine (grant_expired) or belong to infrastructure
+// (grant_revoked, connector_role_removed), are routine (grant_expired) or belong to infrastructure
 // alerting elsewhere (instance_lost) — see docs/approvals.md's sibling doc on
 // terminations for the reasoning.
 var terminationNotifyReasons = map[string]bool{

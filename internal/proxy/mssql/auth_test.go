@@ -536,3 +536,52 @@ func TestSessionVerifiesThroughTheAuthCache(t *testing.T) {
 	_, wrong := fixture.login(t, fixtureUser, "not-the-password", fixtureDBEntry)
 	assert.NotNil(t, wrong.Failure)
 }
+
+// TestSessionEndsWhenTheConnectorRoleIsRemoved proves the connector role is an
+// off switch for the sessions an account already has open, not only for the
+// next one: once the role is stripped, one termination poll tick tears the
+// live session down and the connection row says why.
+func TestSessionEndsWhenTheConnectorRoleIsRemoved(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	fixture := newAuthFixture(t, encryptNotSup, "disable")
+
+	client, outcome := fixture.login(t, fixtureUser, fixturePassword, fixtureDBEntry)
+	require.True(t, outcome.Acked)
+
+	require.Eventually(t, func() bool {
+		conns, err := fixture.store.ListConnections(ctx, store.ConnectionFilter{ActiveOnly: true})
+
+		return err == nil && len(conns) == 1 && fixture.store.Sessions().Live(conns[0].UID)
+	}, 10*time.Second, 20*time.Millisecond, "no live session registered")
+
+	require.NoError(t, fixture.store.UpdateUser(ctx, fixture.user.UID,
+		store.UserUpdate{Roles: store.StringArray{store.RoleViewer}}))
+
+	// One tick of the heartbeat's termination poll.
+	pending, err := fixture.store.PendingTerminations(ctx)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+
+	for _, p := range pending {
+		require.True(t, fixture.store.Sessions().Terminate(p.ConnectionUID, cache.TerminationRequest{
+			Reason: p.Reason,
+			By:     p.RequestedBy,
+			Detail: p.Detail,
+		}))
+	}
+
+	_ = client.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, _, err = client.pkt.ReadMessage()
+	require.Error(t, err, "the session must be torn down")
+
+	require.Eventually(t, func() bool {
+		conns, err := fixture.store.ListConnections(ctx, store.ConnectionFilter{Limit: 10})
+		if err != nil || len(conns) != 1 || conns[0].TerminationReason == nil {
+			return false
+		}
+
+		return *conns[0].TerminationReason == store.TerminationConnectorRoleRemoved
+	}, 15*time.Second, 50*time.Millisecond, "the connection row must record connector_role_removed")
+}
