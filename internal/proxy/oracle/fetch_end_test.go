@@ -44,7 +44,7 @@ type fetchEndVerdicts struct {
 // arrives with a call pending, that the call ends at that packet exactly when
 // the packet carries the ORA-01403 text the old check searched for — completed
 // on the spot when the status object is proven, held otherwise — and that a
-// held call completes at the client's next message.
+// held call completes at the client's next message, which is always a call.
 func replayFetchEnds(t *testing.T, name string, got *fetchEndVerdicts) {
 	t.Helper()
 
@@ -64,6 +64,12 @@ func replayFetchEnds(t *testing.T, name string, got *fetchEndVerdicts) {
 			s.interceptClientMessage(tns)
 
 			if held != nil {
+				// What a real client sends after a held end is always a new
+				// call: the only Data message that completes it (opensCall).
+				code, _ := parseTTCFunctionCode(tns.Payload)
+				assert.Truef(t, opensCall(code), "%s #%d: a held end is followed by a call, not 0x%02x",
+					name, i, byte(code))
+
 				s.trackerMu.Lock()
 				assert.NotSamef(t, held, s.tracker.pendingQuery,
 					"%s #%d: the held call must complete at the client's next message", name, i)
@@ -803,8 +809,11 @@ func TestDumpReplay_EndOfFetchKeepsTheCapturedRows(t *testing.T) {
 	type tally struct{ calls, rows int }
 
 	want := map[string]tally{
-		"dbeaver.pcapng":                    {calls: 49, rows: 1508},
-		"dbeaver_init.pcapng":               {calls: 5, rows: 271},
+		"dbeaver.pcapng": {calls: 49, rows: 1508},
+		// 598, not 271: the 36-column ALL_OBJECTS fetch's continuations
+		// (numRequests = the columns their bit vector names) are walked now, and
+		// the old scan stopped on their first row.
+		"dbeaver_init.pcapng":               {calls: 5, rows: 598},
 		"go_ora.pcapng":                     {calls: 4, rows: 8},
 		"go_ora_binds.pcapng":               {calls: 2, rows: 2},
 		"go_ora_binfloat.pcapng":            {calls: 2, rows: 2},
@@ -914,4 +923,168 @@ func replayRowsPerCall(t *testing.T, name string) []int {
 	}
 
 	return counts
+}
+
+// longValueTailWithForgedEnd is a continuation that opens inside a long value —
+// a small SDU cut a 4000-byte VARCHAR2 — whose bytes the grant holder chose: a
+// 0x07 within the first 25 bytes with a one-column bitmask two bytes before it,
+// a well-formed row behind it, and a forged ORA-01403 status closing the packet.
+// Neither walked header reads it, so only the fallback 0x07 scan finds "rows".
+func longValueTailWithForgedEnd() []byte {
+	payload := []byte{'x', 'x', 'x', 0x01, 0x00, 0x07}
+	payload = append(payload, thinRowValue([]byte("forged"))...)
+
+	return append(payload, forgedEndOfFetch()...)
+}
+
+// A row stream located by the fallback 0x07 scan is never clean, so a status
+// object behind it is at most held (finding M3a of 2026-12-21). Fails before
+// the fix, which proved the forged end.
+func TestParseContinuationRows_FallbackScanNeverProvesAnEnd(t *testing.T) {
+	t.Parallel()
+
+	payload := longValueTailWithForgedEnd()
+	types := []int{int(OracleTypeVARCHAR2)}
+
+	_, _, walked := compressedContinuationRowStart(payload, 1)
+	require.False(t, walked, "no walked header")
+	require.Negative(t, fetchRowDataStart(payload, 1, thinOERShape()))
+
+	rows, end := parseContinuationRowsTo(payload, 1, nil, types, thinOERShape(), 0)
+	require.Len(t, rows, 1, "the scan still captures what it reads, best-effort")
+	assert.Equal(t, "forged", rows[0][0])
+	assert.False(t, end.clean, "but its stream is never clean")
+	assert.Equal(t, fetchEndUnproven, readFetchEnd(thinOERShape(), payload, end))
+}
+
+// At session level the forged end of a fallback-scanned continuation leaves the
+// call pending, with its clock running, and the next packet of the response is
+// still captured.
+func TestHandleContinuation_AForgedEndBehindTheFallbackScanIsOnlyHeld(t *testing.T) {
+	t.Parallel()
+
+	s, rowStore := newOneColumnFetch(t)
+	pending := s.tracker.pendingQuery
+	sink := pending.rowSink
+
+	s.trackerMu.Lock()
+	s.handleContinuation(longValueTailWithForgedEnd())
+	assert.Same(t, pending, s.tracker.pendingQuery, "the forged end does not complete the call")
+	assert.False(t, pending.heldEnd.IsZero(), "it is only held")
+	assert.True(t, s.statementClock.Running(), "and the clock still runs")
+	s.trackerMu.Unlock()
+
+	next := append([]byte{}, thinContinuationHeader...)
+	next = append(next, thinRowValue([]byte("more"))...)
+	next = append(next, 0x08, 0x01, 0x06)
+	next = append(next, compressedSummaryObject(1, 41, 3, 0, 3)...)
+
+	s.interceptUpstreamMessage(&TNSPacket{Type: TNSPacketTypeData, Payload: append([]byte{0, 0}, next...)})
+
+	s.trackerMu.Lock()
+	assert.Same(t, pending, s.tracker.pendingQuery)
+	assert.True(t, pending.heldEnd.IsZero(), "more of the response undoes the hold")
+	s.trackerMu.Unlock()
+
+	sink.Flush(t.Context())
+
+	got := make([]interface{}, 0, 2)
+	for _, row := range rowStore.rowData(t) {
+		got = append(got, row["MSG"])
+	}
+
+	assert.Equal(t, []interface{}{"forged", "more"}, got, "the packet after the forged end is captured")
+}
+
+// A held end completes only at a client message that opens a call. Any other
+// Data packet — which a raw TNS client can send while the response still
+// streams — leaves it held (finding M3b of 2026-12-21). Fails before the fix.
+func TestCompleteHeldFetch_OnlyACallCompletesIt(t *testing.T) {
+	t.Parallel()
+
+	s, _ := newOneColumnFetch(t)
+	s.statementLimit = replayStatementLimit
+	pending := s.tracker.pendingQuery
+
+	s.trackerMu.Lock()
+	s.endFetch(fetchEndUnproven)
+	require.False(t, pending.heldEnd.IsZero())
+	s.trackerMu.Unlock()
+
+	for _, code := range []TTCFunctionCode{TTCFuncSetProtocol, TTCFuncContinuation, TTCFuncOCANCEL} {
+		s.interceptClientMessage(&TNSPacket{Type: TNSPacketTypeData, Payload: []byte{0, 0, byte(code), 0x01, 0x00}})
+
+		s.trackerMu.Lock()
+		assert.Samef(t, pending, s.tracker.pendingQuery, "a 0x%02x message does not complete the held call", byte(code))
+		assert.False(t, pending.heldEnd.IsZero(), "it stays held")
+		assert.True(t, s.statementClock.Running(), "under the maxFetchEndHold bound")
+		s.trackerMu.Unlock()
+	}
+
+	s.interceptClientMessage(&TNSPacket{Type: TNSPacketTypeData, Payload: []byte{0, 0, 0x03, 0x05, 0x00}})
+
+	s.trackerMu.Lock()
+	assert.Nil(t, s.tracker.pendingQuery, "a call completes it")
+	s.trackerMu.Unlock()
+
+	assert.True(t, opensCall(TTCFuncOALL8))
+	assert.True(t, opensCall(TTCFuncOFETCH))
+	assert.False(t, opensCall(TTCFuncSetDataTypes))
+}
+
+// Positive control: a thin continuation whose ROW_HEADER carries a bit vector
+// and, as JDBC thin and python-oracledb send it, the count of the columns that
+// vector names in numRequests, is walked, and a real end of fetch behind its
+// rows completes the call at once.
+func TestHandleContinuation_ARealEndBehindAWalkedBitVectorHeaderCompletes(t *testing.T) {
+	t.Parallel()
+
+	s, rowStore, _ := newCapturingSession(t, 10000)
+	s.oer = thinOERShape()
+	s.tracker.pendingQuery.cursor.columns = []columnDef{
+		{Name: "A", TypeCode: OracleTypeVARCHAR2},
+		{Name: "B", TypeCode: OracleTypeVARCHAR2},
+	}
+	s.tracker.pendingQuery.lastRow = []string{"kept", "old"}
+	s.refreshStatementClock()
+
+	sink := s.tracker.pendingQuery.rowSink
+
+	// numRequests 1, bit vector 0x02: the first row carries column B only.
+	header := []byte{
+		ttcMsgRowHeader, 0x02,
+		0x01, 0x01, // numRequests: 1, the columns the bit vector names
+		0x00, 0x01, 0x0a, 0x00, // iteration, numIters 10, bufferLen
+		0x01, 0x01, 0x01, 0x02, // bitVectorLen 1, repeated, bit vector
+		0x00, // rxhrid
+		ttcMsgBindOutput,
+	}
+
+	start, active, ok := compressedContinuationRowStart(append(header, 0x00), 2)
+	require.True(t, ok)
+	assert.Equal(t, len(header), start)
+	assert.Equal(t, []int{1}, active)
+
+	payload := append(append([]byte{}, header...), thinRowValue([]byte("new"))...)
+	payload = append(payload, forgedEndOfFetch()...)
+
+	s.trackerMu.Lock()
+	s.handleContinuation(payload)
+	assert.Nil(t, s.tracker.pendingQuery, "the end of fetch is proven and completes the call")
+	assert.False(t, s.statementClock.Running())
+	s.trackerMu.Unlock()
+
+	sink.Flush(t.Context())
+
+	captured := rowStore.rowData(t)
+	require.Len(t, captured, 1)
+	assert.Equal(t, "kept", captured[0]["A"])
+	assert.Equal(t, "new", captured[0]["B"])
+
+	// A numRequests that is neither the column count nor the bit vector's is
+	// not a header.
+	bad := append([]byte{}, header...)
+	bad[3] = 0x03
+	_, _, ok = compressedContinuationRowStart(append(bad, 0x00), 2)
+	assert.False(t, ok)
 }
