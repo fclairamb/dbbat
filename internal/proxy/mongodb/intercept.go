@@ -17,11 +17,14 @@ import (
 // answers it (phase 3), keyed by the client requestID (== the reply's
 // responseTo).
 type pendingQuery struct {
-	command    string
-	sqlText    string
-	params     *store.QueryParameters
-	start      time.Time
-	moreToCome bool
+	command string
+	sqlText string
+	// sqlTruncated is true when sqlText is the first maxSQLTextLen bytes of a
+	// longer command (queries.sql_text_truncated).
+	sqlTruncated bool
+	params       *store.QueryParameters
+	start        time.Time
+	moreToCome   bool
 	// cursorID is the server cursor a getMore iterates (item 6); 0 for other
 	// commands. Used to drop the cursor→origin link once the cursor is drained.
 	cursorID int64
@@ -137,11 +140,11 @@ func (s *Session) handleClientOpMsg(m *message) error {
 		s.logger.InfoContext(s.ctx, "killOperations released an approval hold")
 	}
 
-	sqlText, matchText := s.commandTexts(cmd, body, parsed.documentSequences())
+	sqlText, matchText, sqlTruncated := s.commandTexts(cmd, body, parsed.documentSequences())
 
 	// Approval hold — after the static validators, before the command is
 	// forwarded upstream.
-	approvalUID, herr := s.holdIfNeeded(matchText, sqlText)
+	approvalUID, herr := s.holdIfNeeded(matchText, sqlText, sqlTruncated)
 	if herr != nil {
 		return s.rejectHeldCommand(m, cmd, body, moreToCome, approvalUID, herr)
 	}
@@ -149,12 +152,13 @@ func (s *Session) handleClientOpMsg(m *message) error {
 	// Register for result capture before forwarding so a fast upstream reply
 	// never races an unregistered query.
 	pq := &pendingQuery{
-		command:     cmd,
-		sqlText:     sqlText,
-		params:      extractParams(body),
-		start:       time.Now(),
-		moreToCome:  moreToCome,
-		approvalUID: approvalUID,
+		command:      cmd,
+		sqlText:      sqlText,
+		sqlTruncated: sqlTruncated,
+		params:       extractParams(body),
+		start:        time.Now(),
+		moreToCome:   moreToCome,
+		approvalUID:  approvalUID,
 	}
 
 	// Link a getMore to the find/aggregate cursor it iterates (item 6).
@@ -201,7 +205,8 @@ func (s *Session) rejectCommand(m *message, cmd string, body bson.Raw, moreToCom
 		slog.String("db", lookupString(body, "$db")),
 		slog.Any("error", verr))
 
-	pq := &pendingQuery{command: cmd, sqlText: buildSQLText(cmd, body), params: extractParams(body), start: time.Now()}
+	sqlText, sqlTruncated := buildSQLTextCut(cmd, body)
+	pq := &pendingQuery{command: cmd, sqlText: sqlText, sqlTruncated: sqlTruncated, params: extractParams(body), start: time.Now()}
 	errStr := verr.Error()
 	s.recordQuery(pq, nil, nil, &errStr)
 
@@ -399,20 +404,22 @@ func (s *Session) pendingCommand(responseTo int32) string {
 // document sequences included, so neither padding past 8 KB nor a value carried
 // only in a kind-1 sequence slips a command past its hold. The full rendering
 // is built only when the gate is active; otherwise matchText is empty.
-func (s *Session) commandTexts(cmd string, body bson.Raw, sequences []opMsgSection) (string, string) {
+func (s *Session) commandTexts(cmd string, body bson.Raw, sequences []opMsgSection) (string, string, bool) {
 	if !s.approvalGate.Active() {
-		return buildSQLText(cmd, body, sequences...), ""
+		text, cut := buildSQLTextCut(cmd, body, sequences...)
+
+		return text, "", cut
 	}
 
 	full := renderCommand(cmd, body, sequences)
 
-	return shared.TruncateOnRune(full, maxSQLTextLen), full
+	return shared.TruncateOnRune(full, maxSQLTextLen), full, shared.IsCutOnRune(full, maxSQLTextLen)
 }
 
 // holdIfNeeded runs the approval gate for one MongoDB command. matchText is
 // what the patterns are tested against (the untruncated command); sqlText is
 // what the hold records (the truncated one).
-func (s *Session) holdIfNeeded(matchText, sqlText string) (uuid.UUID, error) {
+func (s *Session) holdIfNeeded(matchText, sqlText string, sqlTruncated bool) (uuid.UUID, error) {
 	if !s.approvalGate.Active() {
 		return uuid.Nil, nil
 	}
@@ -430,12 +437,13 @@ func (s *Session) holdIfNeeded(matchText, sqlText string) (uuid.UUID, error) {
 	}
 
 	return s.approvalGate.Hold(s.ctx, shared.HoldRequest{
-		SQL:        sqlText,
-		Pattern:    pattern,
-		StartedAt:  time.Now(),
-		ClientGone: gone,
-		Guard:      s.guard,
-		OnPending:  s.setHeldQuery,
+		SQL:          sqlText,
+		SQLTruncated: sqlTruncated,
+		Pattern:      pattern,
+		StartedAt:    time.Now(),
+		ClientGone:   gone,
+		Guard:        s.guard,
+		OnPending:    s.setHeldQuery,
 	})
 }
 

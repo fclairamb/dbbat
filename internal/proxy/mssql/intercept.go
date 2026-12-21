@@ -33,8 +33,11 @@ var bulkWritePattern = regexp.MustCompile(`(?i)\b(?:BULK\s+INSERT|INSERT\s+BULK)
 // pendingQuery is the statement whose response is currently in flight.
 type pendingQuery struct {
 	sqlText string
-	params  *store.QueryParameters
-	start   time.Time
+	// sqlTruncated is true when sqlText is a prefix of a longer statement
+	// (queries.sql_text_truncated).
+	sqlTruncated bool
+	params       *store.QueryParameters
+	start        time.Time
 	// approvalUID is the row an approval hold already inserted for this
 	// statement (uuid.Nil when no hold happened), so the completion is an
 	// UPDATE on that row rather than a second INSERT.
@@ -365,12 +368,13 @@ func (s *session) runStatement(ctx context.Context, payload []byte, st statement
 	}
 
 	s.setPending(&pendingQuery{
-		sqlText:     truncateSQL(st.text),
-		params:      st.params,
-		start:       start,
-		approvalUID: approvalUID,
-		prepares:    st.prepares,
-		dynamicSQL:  st.dynamicSQL,
+		sqlText:      truncateSQL(st.text),
+		sqlTruncated: shared.IsCutOnRune(st.text, maxSQLTextLen),
+		params:       st.params,
+		start:        start,
+		approvalUID:  approvalUID,
+		prepares:     st.prepares,
+		dynamicSQL:   st.dynamicSQL,
 	})
 
 	// The clock starts *now*, not at `start` above: start is when the client's
@@ -603,14 +607,15 @@ func (s *session) holdIfNeeded(ctx context.Context, st statement) (uuid.UUID, er
 	defer s.disarmHoldCancel()
 
 	return s.approvalGate.Hold(ctx, shared.HoldRequest{
-		SQL:        truncateSQL(st.text),
-		Params:     st.params,
-		Pattern:    pattern,
-		DynamicSQL: st.dynamicSQL,
-		StartedAt:  time.Now(),
-		ClientGone: s.clientGone,
-		Guard:      s.guard,
-		OnPending:  s.setHeldQuery,
+		SQL:          truncateSQL(st.text),
+		SQLTruncated: shared.IsCutOnRune(st.text, maxSQLTextLen),
+		Params:       st.params,
+		Pattern:      pattern,
+		DynamicSQL:   st.dynamicSQL,
+		StartedAt:    time.Now(),
+		ClientGone:   s.clientGone,
+		Guard:        s.guard,
+		OnPending:    s.setHeldQuery,
 	})
 }
 
@@ -767,10 +772,11 @@ func (s *session) refuse(ctx context.Context, st statement, start time.Time, cau
 
 	errText := cause.Error()
 	s.recordQuery(ctx, &pendingQuery{
-		sqlText:    truncateSQL(st.text),
-		params:     st.params,
-		start:      start,
-		dynamicSQL: st.dynamicSQL,
+		sqlText:      truncateSQL(st.text),
+		sqlTruncated: shared.IsCutOnRune(st.text, maxSQLTextLen),
+		params:       st.params,
+		start:        start,
+		dynamicSQL:   st.dynamicSQL,
 	}, queryOutcome{queryError: &errText})
 
 	return nil, s.writeRefusal(cause)
@@ -790,10 +796,11 @@ func (s *session) acknowledgeAttention(ctx context.Context, st statement, start 
 
 	errText := attentionCancelReason
 	s.recordQuery(ctx, &pendingQuery{
-		sqlText:    truncateSQL(st.text),
-		params:     st.params,
-		start:      start,
-		dynamicSQL: st.dynamicSQL,
+		sqlText:      truncateSQL(st.text),
+		sqlTruncated: shared.IsCutOnRune(st.text, maxSQLTextLen),
+		params:       st.params,
+		start:        start,
+		dynamicSQL:   st.dynamicSQL,
 	}, queryOutcome{queryError: &errText})
 
 	return nil, s.writeAttentionAck()

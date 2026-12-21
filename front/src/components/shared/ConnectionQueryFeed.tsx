@@ -27,6 +27,7 @@ import {
   type StreamEvent,
   type StreamEventData,
 } from "@/hooks/use-event-stream";
+import { SQLTruncatedNotice } from "@/components/shared/SQLTruncatedNotice";
 import { APPROVER_HAT } from "@/lib/approvers";
 import { formatDistanceToNow } from "date-fns";
 
@@ -46,6 +47,7 @@ interface FeedRow {
   key: string;
   queryUid?: string;
   sqlText: string;
+  sqlTruncated?: boolean;
   executedAt: string;
   durationMs?: number;
   rowsAffected?: number;
@@ -133,6 +135,7 @@ function fromQuery(
     key: q.uid,
     queryUid: q.uid,
     sqlText: q.sql_text,
+    sqlTruncated: q.sql_text_truncated ?? undefined,
     executedAt: q.executed_at,
     durationMs: q.duration_ms ?? undefined,
     rowsAffected: q.rows_affected ?? undefined,
@@ -152,6 +155,7 @@ function fromEvent(ev: StreamEvent): FeedRow {
     key: d.query_uid ?? `${ev.topic}:${ev.seq}`,
     queryUid: d.query_uid,
     sqlText: d.sql_text ?? "",
+    sqlTruncated: d.sql_text_truncated,
     executedAt: d.executed_at ?? ev.at,
     durationMs: d.duration_ms,
     rowsAffected: d.rows_affected,
@@ -342,6 +346,10 @@ export function ConnectionQueryFeed({
           <span className="font-mono text-xs break-all line-clamp-2">
             {row.sqlText}
           </span>
+          <SQLTruncatedNotice
+            truncated={row.sqlTruncated}
+            testId={`feed-sql-truncated-${row.key}`}
+          />
           {isHeld(row) && row.approvalPattern && (
             <span
               className="mt-1 block truncate text-xs text-amber-700 dark:text-amber-400"

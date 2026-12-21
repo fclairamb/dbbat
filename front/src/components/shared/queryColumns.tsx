@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { Query, User } from "@/api";
 import type { Column } from "@/components/shared/DataTable";
 import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
+import { SQLTruncatedNotice } from "@/components/shared/SQLTruncatedNotice";
 import { DynamicSQLBadge } from "@/components/shared/DynamicSQLBadge";
 import { Badge } from "@/components/ui/badge";
 import { ApprovalStatusBadge } from "@/components/shared/ApprovalStatusBadge";
@@ -50,6 +51,10 @@ export function buildQueryColumns({
           <span className="font-mono text-xs break-all line-clamp-2">
             {q.sql_text}
           </span>
+          <SQLTruncatedNotice
+            truncated={q.sql_text_truncated}
+            testId={`query-sql-truncated-${q.uid}`}
+          />
           <div className="flex flex-wrap gap-1">
             <UnverifiedBadge
               chained={q.chained}

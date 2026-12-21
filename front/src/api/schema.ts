@@ -1655,7 +1655,9 @@ export interface paths {
          *     events additionally carry `resolved_by` (`{uid, username,
          *     display_name}`), `resolved_at` and `resolution_reason`. Query and
          *     pending-hold events carry `dynamic_sql` when the statement is marked
-         *     (see the `Query` schema), and leave the key out otherwise.
+         *     (see the `Query` schema), and leave the key out otherwise. They also
+         *     carry `sql_text_truncated: true` when `sql_text` is only the first 8 KB
+         *     of a longer statement.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -4272,6 +4274,8 @@ export interface components {
              * @enum {string|null}
              */
             dynamic_sql?: "opaque" | null;
+            /** @description True when `sql_text` is only the first 8 KB of a longer statement (MongoDB and SQL Server cap the stored text). Approval patterns are matched against the full text, so a held statement may fire on a part that is not shown: the full text was matched but is not displayed. Absent when false. */
+            sql_text_truncated?: boolean;
             /**
              * @description Direction of a bulk transfer: `out` for `COPY … TO` (data leaving the database), `in` for `COPY … FROM`. Absent for every statement that is not a COPY.
              * @enum {string|null}

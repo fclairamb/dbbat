@@ -96,6 +96,7 @@ type ApprovalHoldInfo struct {
 	Username      string
 	DatabaseName  string
 	SQL           string
+	SQLTruncated  bool
 	Pattern       string
 	StartedAt     time.Time
 }
@@ -549,6 +550,9 @@ func ApprovalPatternStartAnchored(pattern string) bool {
 type HoldRequest struct {
 	// SQL is the statement text, as it will be persisted and shown.
 	SQL string
+	// SQLTruncated is true when SQL is the first bytes of a longer statement:
+	// the full text was matched against the patterns but is not shown.
+	SQLTruncated bool
 	// Params are the bind parameters, known at Execute time (not at Parse
 	// time — which is exactly why the PostgreSQL gate hooks Execute).
 	Params *store.QueryParameters
@@ -598,11 +602,12 @@ func (g *ApprovalGate) Hold(ctx context.Context, req HoldRequest) (uuid.UUID, er
 	// Persist first: the held statement must be visible in /queries and
 	// addressable by UID *while* it hangs, not only once it resolves.
 	pending, err := g.deps.Store.CreatePendingQuery(ctx, &store.Query{
-		ConnectionID: g.connectionUID,
-		SQLText:      req.SQL,
-		Parameters:   req.Params,
-		ExecutedAt:   startedAt,
-		DynamicSQL:   req.DynamicSQL,
+		ConnectionID:     g.connectionUID,
+		SQLText:          req.SQL,
+		SQLTextTruncated: req.SQLTruncated,
+		Parameters:       req.Params,
+		ExecutedAt:       startedAt,
+		DynamicSQL:       req.DynamicSQL,
 	}, req.Pattern)
 	if err != nil {
 		g.log(ctx, "failed to persist pending approval", slog.Any("error", err))
@@ -636,6 +641,7 @@ func (g *ApprovalGate) Hold(ctx context.Context, req HoldRequest) (uuid.UUID, er
 			Username:      g.username,
 			DatabaseName:  g.databaseName,
 			SQL:           req.SQL,
+			SQLTruncated:  req.SQLTruncated,
 			Pattern:       req.Pattern,
 			StartedAt:     startedAt,
 		})
@@ -772,6 +778,10 @@ func (g *ApprovalGate) publishPending(ctx context.Context, pending *store.Query,
 
 	if req.DynamicSQL != nil {
 		data["dynamic_sql"] = *req.DynamicSQL
+	}
+
+	if req.SQLTruncated {
+		data["sql_text_truncated"] = true
 	}
 
 	g.deps.Broker.Publish(events.ConnectionQueriesTopic(g.connectionUID.String()), events.EventApprovalPending, data)

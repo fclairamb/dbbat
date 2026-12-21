@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -422,4 +423,32 @@ func hasActionBlock(blocks []slack.Block) bool {
 	}
 
 	return false
+}
+
+func blocksText(t *testing.T, blocks []slack.Block) string {
+	t.Helper()
+
+	raw, err := json.Marshal(blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw)
+}
+
+func TestHoldBlocksSayWhenTheStatementIsTruncated(t *testing.T) {
+	t.Parallel()
+
+	esc := testEscalator(newFakeSlackPoster(), time.Hour)
+
+	hold := testHold()
+	hold.SQLTruncated = true
+
+	if !strings.Contains(blocksText(t, esc.buildHoldBlocks(hold, "", "", "")), "truncated to 8 KB") {
+		t.Fatal("a truncated statement must carry the notice")
+	}
+
+	if strings.Contains(blocksText(t, esc.buildHoldBlocks(testHold(), "", "", "")), "truncated to 8 KB") {
+		t.Fatal("a whole statement must not")
+	}
 }

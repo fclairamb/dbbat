@@ -26,3 +26,10 @@ func TruncateOnRune(s string, maxLen int) string {
 
 	return s[:cut]
 }
+
+// IsCutOnRune reports whether TruncateOnRune(s, maxLen) drops anything: the
+// stored statement text is then a prefix of what ran, and whoever reads it (an
+// approver above all) has to be told.
+func IsCutOnRune(s string, maxLen int) bool {
+	return len(s) > maxLen
+}

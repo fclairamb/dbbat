@@ -13,6 +13,7 @@ import { EntityNotFound, LoadError } from "@/components/shared/FormPage";
 import { PageLoader, LoadingSpinner } from "@/components/shared/LoadingSpinner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UnverifiedBadge } from "@/components/shared/UnverifiedBadge";
+import { SQLTruncatedNotice } from "@/components/shared/SQLTruncatedNotice";
 import {
   DYNAMIC_SQL_EXPLANATION,
   DynamicSQLBadge,
@@ -215,6 +216,10 @@ function QueryDetailPage() {
             <pre className="bg-muted p-4 rounded-md overflow-x-auto text-sm font-mono whitespace-pre-wrap">
               {query.sql_text}
             </pre>
+            <SQLTruncatedNotice
+              truncated={query.sql_text_truncated}
+              testId="query-detail-sql-truncated"
+            />
           </CardContent>
         </Card>
       </div>

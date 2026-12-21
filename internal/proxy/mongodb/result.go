@@ -293,6 +293,7 @@ func (s *Session) recordQueryWith(
 	record := &store.Query{
 		ConnectionID:     s.connection.UID,
 		SQLText:          pq.sqlText,
+		SQLTextTruncated: pq.sqlTruncated,
 		Parameters:       pq.params,
 		ExecutedAt:       pq.start,
 		DurationMs:       &durationMs,
@@ -397,9 +398,18 @@ var credentialCommands = map[string]bool{
 // maxSQLTextLen (contract: query logging). This is what the queries row and an
 // approval hold record carry; approval patterns match the full renderCommand.
 func buildSQLText(cmd string, body bson.Raw, sequences ...opMsgSection) string {
+	text, _ := buildSQLTextCut(cmd, body, sequences...)
+
+	return text
+}
+
+// buildSQLTextCut is buildSQLText plus whether the rendering was cut.
+func buildSQLTextCut(cmd string, body bson.Raw, sequences ...opMsgSection) (string, bool) {
 	// Relaxed Extended JSON writes non-ASCII as raw UTF-8, so the cut must
 	// land on a rune boundary or the query insert fails.
-	return shared.TruncateOnRune(renderCommand(cmd, body, sequences), maxSQLTextLen)
+	full := renderCommand(cmd, body, sequences)
+
+	return shared.TruncateOnRune(full, maxSQLTextLen), shared.IsCutOnRune(full, maxSQLTextLen)
 }
 
 // renderCommand renders a command as "<name> <canonical-ExtJSON>", untruncated.

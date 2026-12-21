@@ -50,3 +50,15 @@ func TestTruncateOnRune(t *testing.T) {
 		}
 	})
 }
+
+func TestIsCutOnRune(t *testing.T) {
+	t.Parallel()
+
+	if IsCutOnRune("abc", 3) {
+		t.Fatal("a text at the limit is not cut")
+	}
+
+	if !IsCutOnRune("abcd", 3) {
+		t.Fatal("a text over the limit is cut")
+	}
+}

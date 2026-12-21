@@ -820,6 +820,7 @@ func (s *session) recordQueryWith(ctx context.Context, pending *pendingQuery, ou
 	record := &store.Query{
 		ConnectionID:     s.connection.UID,
 		SQLText:          pending.sqlText,
+		SQLTextTruncated: pending.sqlTruncated,
 		Parameters:       pending.params,
 		ExecutedAt:       pending.start,
 		DurationMs:       &durationMs,

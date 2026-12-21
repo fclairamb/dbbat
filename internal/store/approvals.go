@@ -159,7 +159,8 @@ func (s *Store) CreatePendingQuery(ctx context.Context, query *Query, pattern st
 		ApprovalPattern: &pattern,
 		// A held statement is sealed at the hold, before its outcome exists,
 		// so the marker has to be on the row now or never.
-		DynamicSQL: query.DynamicSQL,
+		DynamicSQL:       query.DynamicSQL,
+		SQLTextTruncated: query.SQLTextTruncated,
 	}
 
 	if result.ExecutedAt.IsZero() {

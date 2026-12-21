@@ -185,6 +185,7 @@ func TestApprovalHoldMatchesPastEightKB(t *testing.T) {
 	require.Len(t, holds, 1, "the command must be held")
 	assertStorableText(t, holds[0].SQLText)
 	assert.NotContains(t, holds[0].SQLText, "payroll", "the hold records the truncated text")
+	assert.True(t, holds[0].SQLTextTruncated, "the hold row must say its text is cut")
 	assertRefusedByHold(t, client, 11)
 	assert.Empty(t, s.pending, "a held-and-refused command is never forwarded")
 }
@@ -225,6 +226,7 @@ func TestApprovalHoldShortMatch(t *testing.T) {
 	require.NoError(t, s.handleClientOpMsg(m))
 	require.Len(t, st.holds(), 1)
 	assert.Equal(t, `find {"find":"payroll","$db":"app"}`, st.holds()[0].SQLText)
+	assert.False(t, st.holds()[0].SQLTextTruncated, "a short statement is not flagged")
 	assertRefusedByHold(t, client, 13)
 }
 
@@ -284,7 +286,8 @@ func TestCommandTextsInactiveGate(t *testing.T) {
 	s := &Session{}
 	body := mongoRaw(t, bson.D{{Key: "find", Value: strings.Repeat("x", 2*maxSQLTextLen)}})
 
-	stored, match := s.commandTexts("find", body, nil)
+	stored, match, cut := s.commandTexts("find", body, nil)
+	assert.True(t, cut)
 	assert.Len(t, stored, maxSQLTextLen)
 	assert.Empty(t, match)
 }

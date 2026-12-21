@@ -33,6 +33,8 @@ type ApprovalHold struct {
 	Username     string
 	DatabaseName string
 	SQL          string
+	// SQLTruncated: SQL is only the start of a longer statement.
+	SQLTruncated bool
 	Pattern      string
 	StartedAt    time.Time
 }
@@ -347,6 +349,12 @@ func (e *ApprovalEscalator) buildHoldBlocks(hold ApprovalHold, status, byName, r
 		blocks = append(blocks, slack.NewSectionBlock(
 			slack.NewTextBlockObject("mrkdwn", "```"+EscapeSlackText(truncateSQL(hold.SQL, MaxSlackSQLLength))+"```", false, false), nil, nil,
 		))
+
+		if hold.SQLTruncated {
+			blocks = append(blocks, slack.NewContextBlock("",
+				slack.NewTextBlockObject("mrkdwn", SQLTruncatedNotice, false, false),
+			))
+		}
 	}
 
 	if status == "" && e.interactive {
@@ -360,6 +368,10 @@ func (e *ApprovalEscalator) buildHoldBlocks(hold ApprovalHold, status, byName, r
 
 	return blocks
 }
+
+// SQLTruncatedNotice is shown wherever a held statement's text is displayed
+// and was cut at 8 KB.
+const SQLTruncatedNotice = "Statement truncated to 8 KB: the full text was matched but is not shown."
 
 // MaxSlackSQLLength bounds the query text copied into a Slack message.
 const MaxSlackSQLLength = 500
