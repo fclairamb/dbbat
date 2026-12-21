@@ -502,7 +502,9 @@ func approvalTexts(sql string, dialect ApprovalDialect) []string {
 // Only PostgreSQL splits: a simple Query message can carry several
 // statements, and SplitPostgresStatements reads literals, identifiers and
 // dollar quotes with the same lexer as the normalizer. MySQL is
-// single-statement (dbbat never offers CLIENT_MULTI_STATEMENTS). T-SQL
+// single-statement (dbbat never offers CLIENT_MULTI_STATEMENTS), except for a
+// MariaDB compound statement (BEGIN NOT ATOMIC … END), which nests like a
+// PL/SQL block. T-SQL
 // batches need no separator and PL/SQL blocks nest, so neither splits
 // soundly: patterns there must use word boundaries, which the validate-patterns
 // endpoint warns about (ApprovalPatternStartAnchored). It returns nil when the

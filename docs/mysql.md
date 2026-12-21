@@ -220,6 +220,27 @@ not negotiate `CLIENT_MULTI_STATEMENTS`, so one `COM_QUERY` carries one
 statement. Anything trailing the target other than a `;` is refused rather than
 parsed.
 
+#### MariaDB compound statements
+
+The one exception to "one `COM_QUERY`, one statement" is MariaDB's compound
+statement: an anonymous `BEGIN NOT ATOMIC … END` block, or a standalone `IF`,
+`CASE`, `LOOP`, `WHILE`, `REPEAT` or `FOR` (optionally labeled). MariaDB runs it
+as a single statement, with no `CLIENT_MULTI_STATEMENTS`, yet it holds any number
+of statements, none of which starts the text, so the checks above, which read how a
+statement starts, would see only its opening keyword. dbbat therefore
+recognises one at the start of the text (`mysqlCompoundStatement`, also as a
+`PREPARE`/`EXECUTE IMMEDIATE` payload) and:
+
+- refuses it under `read_only`, `block_ddl` and `block_opaque_dynamic_sql`
+  (`ErrMySQLCompoundStatement`), the controls that already refuse code dbbat
+  cannot check statement by statement (a `CALL`, opaque dynamic SQL);
+- under any other grant, lets it run, but re-runs the always-blocked checks that
+  are anchored at a statement start (`SHUTDOWN`/`RESTART`, the password change)
+  over the whole block, unanchored, so they stay refused inside it. A literal
+  spelling one of those words inside a block is refused too, which fails closed.
+
+Plain MySQL has no anonymous compound statement and rejects these at parse.
+
 ### Dynamic SQL, and how far the checks reach into it
 
 `PREPARE s FROM 'USE otherdb'` followed by `EXECUTE s` performs exactly the
