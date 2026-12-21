@@ -1911,12 +1911,28 @@ and the mid-stream limit check was skipped for the rest of the fetch. Now:
   where the describe's trailer (and, if present, one return-parameters message)
   ends — and reports zero rows fetched. A status object anywhere further on may
   be inside row values behind a ROW_HEADER dbbat did not read, so it is held;
+- only a row stream placed by a **walked** header can prove an end: the fetch
+  ROW_HEADER (`fetchRowDataStart`) or the thin continuation ROW_HEADER
+  (`compressedContinuationRowStart`, whose `numRequests` is the column count or,
+  behind a bit vector, the number of columns that vector names). When neither
+  reads, the continuation parser falls back to taking the first `0x07` of the
+  packet's first 25 bytes as the start of row data. That guess is never clean:
+  on a packet that opens inside a long value those bytes are the value's, and a
+  grant holder can make them parse as rows up to a forged status object closing
+  the packet. Rows read that way are still captured, best-effort, but the end
+  behind them is at most held;
 - otherwise (a LOB or LONG fetch whose rows dbbat cannot walk, a row the
   packet boundary cut, no row stream at all) the end is **held**
   (`holdFetchEnd`): the call stays pending and completes at the client's next
-  message with its duration measured to that packet, and any further upstream
+  **call** with its duration measured to that packet, and any further upstream
   packet before then undoes the hold and re-arms the clock from the
-  statement's start.
+  statement's start. A call is a Data message of type `0x03` (function),
+  `0x0e` (OALL8) or `0x11` (piggyback) (`opensCall`), which is what every
+  recorded client sends after a held end. Any other client Data packet leaves
+  the hold in place, since a raw TNS client can send one while the response is
+  still streaming; the hold then ends at the next call or at `maxFetchEndHold`.
+  Break and reset markers are not Data packets and do not touch the hold, so a
+  cancel works as before.
 
 While an end is held, the statement clock is **suspended, for ten minutes at
 most** (`maxFetchEndHold`, `heldClockStart`). Neither of the two simple choices
@@ -1924,7 +1940,7 @@ is safe:
 
 - leaving the clock running would let the watchdog end every idle session
   whose last fetch was held: a client, or a pool parking its connection, sends
-  nothing more once it has its rows, and only its next message completes the
+  nothing more once it has its rows, and only its next call completes the
   call;
 - stopping it would let a forged held end hide a server stall indefinitely:
   the response is still being produced, and the clock would only resume at its
