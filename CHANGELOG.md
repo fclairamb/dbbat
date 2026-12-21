@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.2](https://github.com/fclairamb/dbbat/compare/v0.39.1...v0.39.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **mysql:** MariaDB compound statements (`BEGIN NOT ATOMIC … END`, standalone `IF`/`CASE`/`LOOP`/`WHILE`/`REPEAT`/`FOR`) are now checked: refused under `read_only`, `block_ddl` and `block_opaque_dynamic_sql`, and scanned for `SHUTDOWN`, `RESTART` and password changes under other grants ([#617](https://github.com/fclairamb/dbbat/issues/617)) ([551cd53](https://github.com/fclairamb/dbbat/commit/551cd53d7731728590465086dc68e92b76e5245d))
+
 ## [0.39.1](https://github.com/fclairamb/dbbat/compare/v0.39.0...v0.39.1) (2026-12-21)
 
 
