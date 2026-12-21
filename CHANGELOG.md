@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.2](https://github.com/fclairamb/dbbat/compare/v0.39.1...v0.39.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* check the statements inside a MariaDB compound statement ([#617](https://github.com/fclairamb/dbbat/issues/617)) ([551cd53](https://github.com/fclairamb/dbbat/commit/551cd53d7731728590465086dc68e92b76e5245d))
+
 ## [0.39.1](https://github.com/fclairamb/dbbat/compare/v0.39.0...v0.39.1) (2026-12-21)
 
 
