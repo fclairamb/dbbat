@@ -29,6 +29,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fclairamb/dbbat/internal/dump"
 )
@@ -175,7 +176,7 @@ func File(path string, opts Options, out io.Writer) error {
 
 func writeMessages(out io.Writer, messages []Message) error {
 	for _, msg := range messages {
-		if _, err := io.WriteString(out, msg.String()+"\n"); err != nil {
+		if _, err := io.WriteString(out, sanitize(msg.String())+"\n"); err != nil {
 			return fmt.Errorf("write trace: %w", err)
 		}
 	}
@@ -186,7 +187,50 @@ func writeMessages(out io.Writer, messages []Message) error {
 // collapse folds a statement's whitespace onto one line: a trace is one message
 // per line, and a multi-line statement would break that.
 func collapse(s string) string {
+	return sanitize(foldSpace(s))
+}
+
+func foldSpace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// sanitize makes every byte a terminal would interpret visible: C0 controls,
+// DEL and invalid UTF-8 become \xNN, C1 runes \u00NN. Printable text is kept.
+func sanitize(s string) string {
+	clean := true
+
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == 0x7f || c >= 0x80 {
+			clean = false
+
+			break
+		}
+	}
+
+	if clean {
+		return s
+	}
+
+	var out strings.Builder
+
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+
+		switch {
+		case r == utf8.RuneError && size <= 1:
+			fmt.Fprintf(&out, `\x%02x`, s[i])
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&out, `\x%02x`, r)
+		case r >= 0x80 && r <= 0x9f:
+			fmt.Fprintf(&out, `\u%04x`, r)
+		default:
+			out.WriteString(s[i : i+size])
+		}
+
+		i += size
+	}
+
+	return out.String()
 }
 
 // cstring reads a NUL-terminated string and how many bytes it consumed,
@@ -203,5 +247,5 @@ func cstring(b []byte) (string, int, bool) {
 // quote renders a string as a Go-quoted literal, which is how a trace shows an
 // empty portal name ("") as something rather than as nothing.
 func quote(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(collapse(s)) + `"`
+	return sanitize(`"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(foldSpace(s)) + `"`)
 }
