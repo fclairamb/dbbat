@@ -1429,7 +1429,9 @@ func nestsMySQLDynamicSQL(sql string) bool {
 //
 // The match is anchored at the start, which is sound on this protocol rather
 // than merely convenient: the client leg does not negotiate
-// CLIENT_MULTI_STATEMENTS, so one COM_QUERY carries one statement.
+// CLIENT_MULTI_STATEMENTS, so one COM_QUERY carries one statement. The one
+// exception, a MariaDB compound statement, is answered before this is reached
+// (mysqlCompoundStatement in ValidateMySQLQuery).
 func mysqlPrepared(sql string) (MySQLPrepare, bool) {
 	p := &useScanner{s: sql, syntax: SyntaxMySQL}
 

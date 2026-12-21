@@ -40,6 +40,16 @@ var (
 	// The PostgreSQL proxy has its own, which also covers DO blocks.
 	ErrDDLProcedureCall = errors.New("procedure calls (CALL) are not permitted: your access grant " +
 		"blocks schema modifications, and dbbat cannot see what they would run")
+	// ErrMySQLCompoundStatement — a MariaDB compound statement (`BEGIN NOT
+	// ATOMIC … END`, or a standalone IF/CASE/LOOP/WHILE/REPEAT/FOR) under a
+	// grant carrying read_only, block_ddl or block_opaque_dynamic_sql. The block
+	// is one statement on the wire but runs several, and dbbat's checks classify
+	// a statement by how it starts, so it is code dbbat cannot check statement by
+	// statement — the same answer CALL and opaque dynamic SQL get. See
+	// mysqlCompoundStatement.
+	ErrMySQLCompoundStatement = errors.New("compound statements (BEGIN NOT ATOMIC … END, IF, CASE, " +
+		"LOOP, WHILE, REPEAT, FOR) are not permitted: your access grant is read-only, blocks DDL or " +
+		"blocks opaque dynamic SQL, and dbbat cannot check the statements inside them one by one")
 	// ErrReadOnlyPinBypass — a read_only MySQL/MariaDB session tried to take the
 	// server-side read-only pin off (`SET TRANSACTION READ WRITE`,
 	// `START TRANSACTION READ WRITE`, `SET tx_read_only = 0`, …).
@@ -963,15 +973,35 @@ func ValidateMySQLQuery(sql string, grant *store.Grant) error {
 	// `/*! … */` is executed rather than ignored.
 	matchable := matchableSQL(sql, SyntaxMySQL)
 
-	if err := validateMySQLStatement(matchable, grant); err != nil {
+	if err := validateMySQLText(matchable, grant); err != nil {
 		return err
+	}
+
+	if mysqlCompoundStatement.MatchString(matchable) {
+		// A compound statement is not PREPARE/EXECUTE IMMEDIATE, and whatever
+		// dynamic SQL it holds is inside it: validateMySQLText has answered it.
+		return nil
 	}
 
 	prepared, readable := mysqlPreparedStatement(matchable)
 
 	return ValidateDynamicSQL(prepared.Dynamic, readable, grant, func(text string) error {
-		return validateMySQLStatement(matchableSQL(text, SyntaxMySQL), grant)
+		return validateMySQLText(matchableSQL(text, SyntaxMySQL), grant)
 	})
+}
+
+// validateMySQLText is validateMySQLStatement plus the compound-statement rule,
+// for the outer statement and for a PREPARE/EXECUTE IMMEDIATE payload alike.
+func validateMySQLText(matchable string, grant *store.Grant) error {
+	if err := validateMySQLStatement(matchable, grant); err != nil {
+		return err
+	}
+
+	if mysqlCompoundStatement.MatchString(matchable) {
+		return validateMySQLCompound(matchable, grant)
+	}
+
+	return nil
 }
 
 var (
@@ -1010,11 +1040,54 @@ var (
 	// or a literal spelling `restart` in a body is refused too: fails closed.
 	mysqlBodyInstanceStop   = regexp.MustCompile(`(?i)\b` + mysqlInstanceStop)
 	mysqlBodyPasswordChange = regexp.MustCompile(`(?is)\b` + mysqlPasswordChangeStatement)
+
+	// mysqlCompoundStatement matches a MariaDB compound statement: an anonymous
+	// `BEGIN NOT ATOMIC … END` block, or a standalone IF, CASE, LOOP, WHILE,
+	// REPEAT or FOR statement, optionally behind a label. MariaDB runs one as a
+	// single statement in a single COM_QUERY — CLIENT_MULTI_STATEMENTS is not
+	// involved — yet it carries any number of statements, none of which starts
+	// the text. Every check here that reads how a statement starts (the DDL
+	// prefixes, the CALL and SHUTDOWN anchors, the PREPARE/EXECUTE IMMEDIATE
+	// reader) would see only the block's opening keyword.
+	//
+	// None of these keywords can open an ordinary statement (a plain `BEGIN` or
+	// `BEGIN WORK` is START TRANSACTION and is not matched), so plain MySQL,
+	// which has no anonymous compound statement and refuses these at parse,
+	// loses nothing.
+	mysqlCompoundStatement = regexp.MustCompile(
+		"(?is)^\\s*(?:(?:[0-9a-z_$]+|`[^`]*`)\\s*:\\s*)?" +
+			`(?:BEGIN\s+NOT\s+ATOMIC|IF|CASE|LOOP|WHILE|REPEAT|FOR)\b`)
 )
 
 // mysqlPasswordChangeStatement is the password-change statement of
 // mysqlPasswordChange, without its statement-start anchor.
 const mysqlPasswordChangeStatement = `(?:(?:ALTER|CREATE(?:\s+OR\s+REPLACE)?)\s+(?:USER|ROLE)|GRANT)\b.*\bIDENTIFIED\b`
+
+// validateMySQLCompound is the answer for a MariaDB compound statement, which
+// has already been through validateMySQLStatement as a whole.
+//
+// Under read_only, block_ddl or block_opaque_dynamic_sql it is refused: its
+// inner statements are code dbbat cannot check one by one, exactly like a CALL
+// or a PREPARE … FROM @v under those controls. Under any other grant it runs,
+// but the always-blocked checks that are anchored at a statement start are run
+// again over the whole block, unanchored (the stored-program body rules
+// mysqlBodyPasswordChange and mysqlBodyInstanceStop), so the statements
+// refused under every grant stay refused inside it.
+func validateMySQLCompound(matchable string, grant *store.Grant) error {
+	if RefusesOpaqueDynamicSQL(grant) {
+		return ErrMySQLCompoundStatement
+	}
+
+	if mysqlBodyPasswordChange.MatchString(matchable) {
+		return ErrPasswordChangeBlocked
+	}
+
+	if mysqlBodyInstanceStop.MatchString(matchable) {
+		return ErrMySQLPatternBlocked
+	}
+
+	return nil
+}
 
 // validateMySQLStatement is the controls and the pattern list over one
 // already-normalised statement, with no unwrapping.
