@@ -75,5 +75,5 @@ func TestWriteMessages_Sanitizes(t *testing.T) {
 	var out bytes.Buffer
 
 	require.NoError(t, writeMessages(&out, []Message{{Text: "a\x1bb"}}))
-	assert.Equal(t, "a\\x1bb\n", out.String())
+	assert.Equal(t, "0s C> a\\x1bb\n", out.String())
 }
