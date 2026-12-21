@@ -440,6 +440,31 @@ comment or a literal (`SELECT 1 /* DELETE FROM orders */`) is still held.
 The validate-patterns endpoint previews with the PostgreSQL/Oracle/SQL Server
 syntax.
 
+### SQL a statement carries for later: dynamic SQL and `DO` bodies
+
+The same texts are also built from the SQL a statement hands the database to
+run, and the statement is held if a pattern matches any of them:
+
+- **Dynamic SQL dbbat reads** (the payloads the grant controls already check):
+  SQL Server `EXEC('…')` (an all-literal concatenation such as
+  `EXEC('DEL' + 'ETE FROM t')` is folded first) and `sp_executesql N'…'`,
+  Oracle `EXECUTE IMMEDIATE '…'` and `DBMS_SQL.PARSE`, MySQL/MariaDB
+  `PREPARE s FROM '…'` (backslash escapes undone, as MySQL reads them).
+- **A PostgreSQL `DO` body**: the code of a `DO $$ … $$` (or `DO '…'`), with
+  its comments removed by the PostgreSQL lexer. A `DO` whose code dbbat cannot
+  read (an unterminated nested comment in the body, an `E'…'` with backslash
+  escapes, a `U&'…'` string) is **held** whatever the patterns, with the
+  pattern recorded as `(unreadable DO body: held fail-closed)`.
+
+So `(?i)\bDELETE\s+FROM\b` holds `EXEC('DELETE/**/FROM t')`,
+`BEGIN EXECUTE IMMEDIATE 'DELETE/**/FROM t'; END;`,
+`PREPARE s FROM 'DELETE/**/FROM t'` and `DO $$BEGIN DELETE/**/FROM t; END$$`.
+
+Dynamic SQL built at run time (`EXEC(@sql)`, `PREPARE s FROM @v`,
+`EXECUTE IMMEDIATE v_stmt`) has no text to read: patterns see only the outer
+statement. Pair your holds with the `block_opaque_dynamic_sql` control to
+refuse it.
+
 ### Write your patterns case-insensitively
 
 **Matching is case-sensitive unless you make it otherwise.** The statement is
@@ -490,7 +515,8 @@ pattern sees the `DELETE` inside them: write `(?i)\bDELETE\s+FROM\b`.
 
 Patterns are matched exactly as written; dbbat never rewrites a `^`. The
 validate-patterns endpoint and the definition form return a **warning** (never
-an error) for a pattern anchored with `^` or `\A`, and the form shows it on
+an error) for a pattern anchored with `^` or `\A`, also behind a group opener
+(`(^DELETE)`, `(?:^\s*DELETE)`), and the form shows it on
 existing definitions too, so you know which to edit. `\b` also matches inside a
 literal (`SELECT 'delete from users'` is held), which fails closed.
 

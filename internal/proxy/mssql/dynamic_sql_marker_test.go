@@ -209,3 +209,61 @@ func TestHeldOpaqueDynamicSQLIsMarked(t *testing.T) {
 
 	assert.Empty(t, fixture.fake.receivedRequests(), "a denied statement never reaches the upstream")
 }
+
+// TestDynamicSQLPayloadIsHeld: the SQL inside EXEC('…') runs, so a comment in
+// it must not carry it past its hold (2026-12-21 scan, M1).
+func TestDynamicSQLPayloadIsHeld(t *testing.T) {
+	t.Parallel()
+
+	registry := approval.NewRegistry()
+	registered := make(chan uuid.UUID, 1)
+
+	fixture := newAuthFixtureWith(t, fixtureOptions{
+		upstreamEncryption: encryptNotSup,
+		sslMode:            "disable",
+		approvalPatterns:   []string{`(?i)\bDELETE\s+FROM\b`},
+		approvalDepsFor: func(dataStore *store.Store) shared.ApprovalDeps {
+			return shared.ApprovalDeps{
+				Enabled:        true,
+				Store:          dataStore,
+				Registry:       registry,
+				Logger:         testLogger(),
+				PollInterval:   100 * time.Millisecond,
+				HoldRegistered: func(uid uuid.UUID) { registered <- uid },
+			}
+		},
+	})
+
+	client, outcome := fixture.login(t, fixtureUser, fixturePassword, fixtureDBEntry)
+	require.True(t, outcome.Acked)
+
+	require.NoError(t, client.pkt.WriteMessage(packetTypeSQLBatch, sqlBatchPayload("EXEC('DELETE/**/FROM t')")))
+
+	var pendingUID uuid.UUID
+
+	select {
+	case pendingUID = <-registered:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the hold was never registered")
+	}
+
+	pending, err := fixture.store.GetQuery(context.Background(), pendingUID)
+	require.NoError(t, err)
+	require.NotNil(t, pending.ApprovalStatus)
+	assert.Equal(t, store.ApprovalPending, *pending.ApprovalStatus)
+
+	require.True(t, registry.Resolve(approval.Decision{
+		QueryUID: pendingUID,
+		Status:   store.ApprovalDenied,
+		ByName:   "an approver",
+		At:       time.Now(),
+	}))
+
+	require.NoError(t, client.conn.SetDeadline(time.Now().Add(15*time.Second)))
+
+	_, reply, err := client.pkt.ReadMessage()
+	require.NoError(t, err)
+	firstErrorToken(t, reply)
+
+	assert.Empty(t, fixture.fake.receivedRequests(), "a denied statement never reaches the upstream")
+}
