@@ -24,6 +24,7 @@ So a client that holds its connection open, like a pooled driver or a long-runni
 2. When the API replica owns some of those sessions, signal them right away as `handleTerminateConnection` does, so the local case is instant. Optional: the poll alone gives at most a 2 s lag.
 3. Decide whether `DBB_SLACK_NOTIFY_TERMINATIONS` posts for this reason. Recommended: no, like `grant_revoked`, since a human already decided it.
 4. Document it in `docs/api.md` (role table) and in the CLAUDE.md termination-reason list.
+5. MCP needs nothing of its own: an agent statement dials the proxy as the key's owner, so a session in flight ends like any other client's.
 
 ## Tests
 
@@ -33,7 +34,3 @@ So a client that holds its connection open, like a pooled driver or a long-runni
   - a closed connection whose user lost the role is not returned;
   - a connection of another run is not returned.
 - One proxy-level test (SQL Server's `newAuthFixture`, as in `TestSessionRejectsAUserWithoutTheConnectorRole`, `internal/proxy/mssql/auth_test.go`): an established session is torn down after `UpdateUser` strips the role and one poll tick, and the connection row carries the new reason.
-
-## Open questions
-
-- Should an MCP call in flight for that user get a specific error? Recommended: no. It dials the proxy, so it gets the same termination as any client.
