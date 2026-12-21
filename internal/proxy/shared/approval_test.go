@@ -775,6 +775,12 @@ func TestApprovalPatternStartAnchored(t *testing.T) {
 		`(?i)(GRANT|REVOKE)`:       false,
 		`(?i)\bDELETE\b.*^`:        false,
 		`(?i)(DELETE|^TRUNCATE)\b`: false,
+		`(^DELETE)`:                true,
+		`(?:^\s*DELETE)`:           true,
+		`(?i)(?:^DELETE)`:          true,
+		`(?i:^DELETE)`:             true,
+		`(?P<op>^DELETE)`:          true,
+		`\bDELETE`:                 false,
 	}
 
 	for pattern, want := range cases {
