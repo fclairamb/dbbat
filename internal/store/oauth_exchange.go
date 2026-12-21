@@ -37,7 +37,8 @@ type loginExchangeMetadata struct {
 }
 
 // CreateLoginExchange parks an encrypted web session token behind a one-time
-// code. The row UID is generated here (rather than by the database default) so
+// code. Only a keyed hash of the code is stored (see hashCapabilityCode), so a
+// reader of the store cannot redeem it. The row UID is generated here (rather than by the database default) so
 // the caller can bind the ciphertext's AAD to it before the insert.
 func (s *Store) CreateLoginExchange(ctx context.Context, exchangeUID uuid.UUID, code string, userID uuid.UUID, encryptedKey []byte) error {
 	encoded, err := json.Marshal(loginExchangeMetadata{UserID: userID, EncryptedKey: encryptedKey})
@@ -47,7 +48,7 @@ func (s *Store) CreateLoginExchange(ctx context.Context, exchangeUID uuid.UUID, 
 
 	state := &OAuthState{
 		UID:      exchangeUID,
-		State:    code,
+		State:    s.hashCapabilityCode(LoginExchangeProvider, code),
 		Provider: LoginExchangeProvider,
 		Metadata: encoded,
 	}
@@ -71,7 +72,7 @@ func (s *Store) ConsumeLoginExchange(ctx context.Context, code string) (uuid.UUI
 	state := new(OAuthState)
 	err := s.db.NewSelect().
 		Model(state).
-		Where("state = ?", code).
+		Where("state = ?", s.hashCapabilityCode(LoginExchangeProvider, code)).
 		Where("provider = ?", LoginExchangeProvider).
 		Where("expires_at > NOW()").
 		Scan(ctx)

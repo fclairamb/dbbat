@@ -62,7 +62,8 @@ type DeviceAuthRequest struct {
 // deviceCode is the caller-generated secret that only the requesting client
 // holds (it is never exposed to the browser); userCode is the short
 // human-checkable code the approving user enters/verifies in the browser,
-// passed in canonical form. Returns ErrDeviceAuthUserCodeTaken if a live
+// passed in canonical form. Only a keyed hash of deviceCode is stored (see
+// hashCapabilityCode), never the code itself. Returns ErrDeviceAuthUserCodeTaken if a live
 // request already holds that user code, so the caller can regenerate.
 func (s *Store) CreateDeviceAuthRequest(ctx context.Context, clientName, deviceCode, userCode string) (*DeviceAuthRequest, error) {
 	taken, err := s.deviceAuthUserCodeExists(ctx, userCode)
@@ -80,7 +81,7 @@ func (s *Store) CreateDeviceAuthRequest(ctx context.Context, clientName, deviceC
 	}
 
 	state := &OAuthState{
-		State:    deviceCode,
+		State:    s.hashCapabilityCode(DeviceAuthProvider, deviceCode),
 		Provider: DeviceAuthProvider,
 		Metadata: encoded,
 	}
@@ -222,7 +223,7 @@ func (s *Store) PollDeviceAuthToken(ctx context.Context, deviceCode string) (*De
 	state := new(OAuthState)
 	err := s.db.NewSelect().
 		Model(state).
-		Where("state = ?", deviceCode).
+		Where("state = ?", s.hashCapabilityCode(DeviceAuthProvider, deviceCode)).
 		Where("provider = ?", DeviceAuthProvider).
 		Where("expires_at > NOW()").
 		Scan(ctx)

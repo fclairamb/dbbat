@@ -603,8 +603,12 @@ and record `connector_role_removed`.
   with only the first 8 characters kept in clear as `key_prefix` for lookup — a
   leaked store yields no usable key. The one transient exception: a freshly
   minted key sits AES-256-GCM-encrypted in a pending device-authorization row
-  (`crypto.DeviceAuthAAD`) until the device polls for it. Keys cannot
-  create/revoke other keys
+  (`crypto.DeviceAuthAAD`) until the device polls for it. The device code that
+  redeems it is not in that row: `oauth_states.state` holds an HMAC-SHA256 of
+  it under an HKDF subkey of `DBB_KEY` (`crypto.CapabilityCodeInfo`), and the
+  same goes for the login-exchange code parked next to an encrypted web session
+  token, so the pending row holds neither the key nor the code in clear. Keys
+  cannot create/revoke other keys
 - Default admin: `admin`/`admin` (must change on first login)
 - **Roles can follow the directory**: with `DBB_OIDC_ROLE_MAPPING` set, an OIDC
   login resolves the user's roles from the ID token's groups claim on *every*
