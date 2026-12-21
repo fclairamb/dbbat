@@ -1115,10 +1115,21 @@ func (p *useScanner) openForStatement() (string, dynamicOutcome) {
 		return "", dynamicUnreadable
 	}
 
-	if p.s[p.i] == '(' || p.atKeyword("SELECT") || p.atKeyword("WITH") {
+	start := p.i
+
+	for !p.eof() && p.s[p.i] == '(' {
+		p.i++
+
+		p.spaces()
+	}
+
+	if p.atKeyword("SELECT") || p.atKeyword("WITH") {
+		p.i = start
+
 		return "", dynamicNotDynamic
 	}
 
+	// Brackets around anything else are a string expression: `('a' || 'b')`.
 	return p.oracleStatementValue()
 }
 

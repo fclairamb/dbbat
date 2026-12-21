@@ -17,7 +17,10 @@ const (
 		"'HTTP.REQUEST(''http://acme.example/'') FROM dual') FROM dual"
 	oracleOpenForSplitUTLHTTP = "DECLARE rc SYS_REFCURSOR; BEGIN OPEN rc FOR 'SELECT UTL_' || " +
 		"'HTTP.REQUEST(''http://acme.example/'') FROM dual'; END;"
-	oracleOpenForVariable = "DECLARE rc SYS_REFCURSOR; v VARCHAR2(200) := :1; BEGIN OPEN rc FOR v; END;"
+	oracleOpenForParenSplitUTLHTTP = "DECLARE rc SYS_REFCURSOR; BEGIN OPEN rc FOR ('SELECT UTL_' || " +
+		"'HTTP.REQUEST(''http://acme.example/'') FROM dual'); END;"
+	oracleOpenForParenVariable = "DECLARE rc SYS_REFCURSOR; v VARCHAR2(200) := :1; BEGIN OPEN rc FOR (v); END;"
+	oracleOpenForVariable      = "DECLARE rc SYS_REFCURSOR; v VARCHAR2(200) := :1; BEGIN OPEN rc FOR v; END;"
 )
 
 func TestOracleDynamicSQL_StringQueries(t *testing.T) {
@@ -48,6 +51,12 @@ func TestOracleDynamicSQL_StringQueries(t *testing.T) {
 		{name: "open for partial concatenation", sql: "BEGIN OPEN rc FOR 'SELECT * FROM ' || v_tab; END;", opaque: true, readable: true},
 		{name: "open for static select", sql: "BEGIN OPEN rc FOR SELECT * FROM emp; END;", readable: true},
 		{name: "open for static with", sql: "BEGIN OPEN rc FOR WITH x AS (SELECT 1 FROM dual) SELECT * FROM x; END;", readable: true},
+		{
+			name: "open for parenthesized concatenation", sql: "BEGIN OPEN rc FOR ('SELECT UTL_' || 'HTTP.REQUEST(''http://acme.example/'') FROM dual'); END;",
+			texts: []string{"SELECT UTL_HTTP.REQUEST('http://acme.example/') FROM dual"}, readable: true,
+		},
+		{name: "open for parenthesized variable", sql: "BEGIN OPEN rc FOR (v); END;", opaque: true, readable: true},
+		{name: "open for nested parenthesized select", sql: "BEGIN OPEN rc FOR ( ( SELECT * FROM emp)); END;", readable: true},
 		{name: "open for parenthesized", sql: "BEGIN OPEN rc FOR (SELECT * FROM emp); END;", readable: true},
 		{name: "open static cursor", sql: "BEGIN OPEN c; OPEN c(1); END;", readable: true},
 		{name: "open as a column", sql: "SELECT open FROM t FOR UPDATE", readable: true},
@@ -111,7 +120,7 @@ func TestValidateOracleQuery_StringQueriesReachBlockedPatterns(t *testing.T) {
 	fullWrite := controlGrant()
 	opaqueOnly := controlGrant(store.ControlBlockOpaqueDynamicSQL)
 
-	for _, sql := range []string{oracleXMLGenSplitUTLHTTP, oracleOpenForSplitUTLHTTP} {
+	for _, sql := range []string{oracleXMLGenSplitUTLHTTP, oracleOpenForSplitUTLHTTP, oracleOpenForParenSplitUTLHTTP} {
 		for name, grant := range map[string]*store.Grant{
 			"read_only": readOnly, "full write": fullWrite, "block_opaque_dynamic_sql": opaqueOnly,
 		} {
@@ -121,9 +130,12 @@ func TestValidateOracleQuery_StringQueriesReachBlockedPatterns(t *testing.T) {
 
 	require.ErrorIs(t, ValidateOracleQuery(oracleOpenForVariable, opaqueOnly), ErrDynamicSQLOpaque)
 	require.ErrorIs(t, ValidateOracleQuery(oracleOpenForVariable, readOnly), ErrDynamicSQLOpaque)
+	require.ErrorIs(t, ValidateOracleQuery(oracleOpenForParenVariable, opaqueOnly), ErrDynamicSQLOpaque)
 	require.ErrorIs(t, ValidateOracleQuery("SELECT DBMS_XMLGEN.GETXML(q) FROM queries", opaqueOnly), ErrDynamicSQLOpaque)
 
 	// Positive controls.
+	require.NoError(t, ValidateOracleQuery(
+		"DECLARE rc SYS_REFCURSOR; BEGIN OPEN rc FOR (SELECT * FROM emp); END;", opaqueOnly))
 	require.NoError(t, ValidateOracleQuery("SELECT DBMS_XMLGEN.GETXML('SELECT * FROM emp') FROM dual", readOnly))
 	require.NoError(t, ValidateOracleQuery(
 		"DECLARE rc SYS_REFCURSOR; BEGIN OPEN rc FOR SELECT * FROM emp; END;", readOnly))
