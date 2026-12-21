@@ -1116,9 +1116,11 @@ func (p *useScanner) openForStatement() (string, dynamicOutcome) {
 	}
 
 	start := p.i
+	depth := 0
 
 	for !p.eof() && p.s[p.i] == '(' {
 		p.i++
+		depth++
 
 		p.spaces()
 	}
@@ -1130,7 +1132,35 @@ func (p *useScanner) openForStatement() (string, dynamicOutcome) {
 	}
 
 	// Brackets around anything else are a string expression: `('a' || 'b')`.
-	return p.oracleStatementValue()
+	text, outcome := p.oracleStatementValue()
+	if depth == 0 || outcome != dynamicReadable {
+		return text, outcome
+	}
+
+	// The literal folded inside the brackets is the whole statement only if
+	// the brackets close right after it and nothing is concatenated outside:
+	// `('SELECT …') || v` is built at run time.
+	for ; depth > 0; depth-- {
+		p.spaces()
+
+		if p.eof() || p.s[p.i] != ')' {
+			return "", dynamicUndecidable
+		}
+
+		p.i++
+	}
+
+	saved := p.i
+
+	p.spaces()
+
+	if !p.eof() && p.s[p.i] == '|' {
+		return "", dynamicUndecidable
+	}
+
+	p.i = saved
+
+	return text, dynamicReadable
 }
 
 // xmlQueryStatement reads the first argument of a DBMS_XMLGEN query function,

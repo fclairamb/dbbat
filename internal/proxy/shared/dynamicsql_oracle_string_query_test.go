@@ -56,6 +56,8 @@ func TestOracleDynamicSQL_StringQueries(t *testing.T) {
 			texts: []string{"SELECT UTL_HTTP.REQUEST('http://acme.example/') FROM dual"}, readable: true,
 		},
 		{name: "open for parenthesized variable", sql: "BEGIN OPEN rc FOR (v); END;", opaque: true, readable: true},
+		{name: "open for parenthesized literal then variable", sql: "BEGIN OPEN rc FOR ('SELECT 1 FROM dual') || v; END;", opaque: true, readable: true},
+		{name: "open for parenthesized literal unclosed", sql: "BEGIN OPEN rc FOR ('SELECT 1 FROM dual' v); END;", opaque: true, readable: true},
 		{name: "open for nested parenthesized select", sql: "BEGIN OPEN rc FOR ( ( SELECT * FROM emp)); END;", readable: true},
 		{name: "open for parenthesized", sql: "BEGIN OPEN rc FOR (SELECT * FROM emp); END;", readable: true},
 		{name: "open static cursor", sql: "BEGIN OPEN c; OPEN c(1); END;", readable: true},
