@@ -233,7 +233,8 @@ var oracleBlockedPatterns = []*regexp.Regexp{
 //     item or after any comma of the SET. Reading `@@global.x` on the right of
 //     an assignment stays allowed unless it follows a comma (fails closed).
 //   - SHUTDOWN / RESTART as SQL statements; the COM_SHUTDOWN protocol command
-//     is refused by the proxy itself.
+//     is refused by the proxy itself. A stored program body is matched too,
+//     unanchored (see mysqlStoredProgram).
 //   - SET PASSWORD (`SET PASSWORD FOR u = PASSWORD('x')` included): the
 //     ALTER USER/CREATE USER/GRANT … IDENTIFIED forms are refused separately,
 //     with ErrPasswordChangeBlocked (see mysqlPasswordChange).
@@ -245,9 +246,14 @@ var mysqlBlockedPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bINTO\s+(?:OUT|DUMP)FILE\b`),
 	regexp.MustCompile(`(?i)\bSET\s+(?:[^;]*,\s*)?(?:GLOBAL|PERSIST|PERSIST_ONLY)\b`),
 	regexp.MustCompile(`(?i)\bSET\s+(?:[^;]*,\s*)?@\s*@\s*(?:GLOBAL|PERSIST|PERSIST_ONLY)\s*\.`),
-	regexp.MustCompile(`(?i)(?:^|;)\s*(?:SHUTDOWN|RESTART)\b`),
+	regexp.MustCompile(`(?i)(?:^|;)\s*` + mysqlInstanceStop),
 	regexp.MustCompile(`(?i)\bSET\s+PASSWORD\b`),
 }
+
+// mysqlInstanceStop is the SHUTDOWN / RESTART statement, matched at a
+// statement start in mysqlBlockedPatterns and anywhere in a stored program
+// body (mysqlBodyInstanceStop).
+const mysqlInstanceStop = `(?:SHUTDOWN|RESTART)\b`
 
 // IsWriteQuery checks if a query is a write operation.
 //
@@ -990,9 +996,25 @@ var (
 	// than stopped at `;`, because a quoted account name (`'a;b'@'%'`) may hold
 	// one: a later statement naming `identified` is refused too, which fails
 	// closed.
-	mysqlPasswordChange = regexp.MustCompile(
-		`(?is)(?:^|;)\s*(?:(?:ALTER|CREATE(?:\s+OR\s+REPLACE)?)\s+(?:USER|ROLE)|GRANT)\b.*\bIDENTIFIED\b`)
+	mysqlPasswordChange = regexp.MustCompile(`(?is)(?:^|;)\s*` + mysqlPasswordChangeStatement)
+	// mysqlStoredProgram matches a statement creating a stored program:
+	// `CREATE [OR REPLACE] [DEFINER=…] [SQL SECURITY …] PROCEDURE|FUNCTION|
+	// TRIGGER|EVENT`. Its body runs later (`CALL p()`, the trigger's event, the
+	// event's schedule) and is not a statement start the anchored rules see, so
+	// `CREATE PROCEDURE p() SHUTDOWN` would pass them. The words between CREATE
+	// and the kind are not bounded (a quoted definer may hold anything), which
+	// fails closed: any CREATE followed by one of these words is checked.
+	mysqlStoredProgram = regexp.MustCompile(`(?is)(?:^|;)\s*CREATE\b.*?\b(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)\b`)
+	// mysqlBodyInstanceStop and mysqlBodyPasswordChange are the always-blocked
+	// statement-start rules, unanchored, for a stored program body. A column
+	// or a literal spelling `restart` in a body is refused too: fails closed.
+	mysqlBodyInstanceStop   = regexp.MustCompile(`(?i)\b` + mysqlInstanceStop)
+	mysqlBodyPasswordChange = regexp.MustCompile(`(?is)\b` + mysqlPasswordChangeStatement)
 )
+
+// mysqlPasswordChangeStatement is the password-change statement of
+// mysqlPasswordChange, without its statement-start anchor.
+const mysqlPasswordChangeStatement = `(?:(?:ALTER|CREATE(?:\s+OR\s+REPLACE)?)\s+(?:USER|ROLE)|GRANT)\b.*\bIDENTIFIED\b`
 
 // validateMySQLStatement is the controls and the pattern list over one
 // already-normalised statement, with no unwrapping.
@@ -1000,6 +1022,11 @@ func validateMySQLStatement(matchable string, grant *store.Grant) error {
 	// Every dbbat session to a server shares one upstream account: changing
 	// its password locks every other user out. Refused whatever the grant.
 	if mysqlPasswordChange.MatchString(matchable) {
+		return ErrPasswordChangeBlocked
+	}
+
+	storedProgram := mysqlStoredProgram.MatchString(matchable)
+	if storedProgram && mysqlBodyPasswordChange.MatchString(matchable) {
 		return ErrPasswordChangeBlocked
 	}
 
@@ -1029,6 +1056,10 @@ func validateMySQLStatement(matchable string, grant *store.Grant) error {
 		if pattern.MatchString(matchable) {
 			return ErrMySQLPatternBlocked
 		}
+	}
+
+	if storedProgram && mysqlBodyInstanceStop.MatchString(matchable) {
+		return ErrMySQLPatternBlocked
 	}
 
 	return nil

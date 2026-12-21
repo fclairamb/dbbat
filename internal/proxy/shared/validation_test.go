@@ -1837,3 +1837,44 @@ func validateMSSQLBatchDynamic(sql string, grant *store.Grant) error {
 		return ValidateMSSQLBatch(text, grant)
 	})
 }
+
+// A stored program body runs later (`CALL p()`, the trigger's or event's
+// firing), so the always-blocked statement-start rules reach into it under a
+// full-write grant too.
+func TestValidateMySQLQuery_BlocksAlwaysBlockedInStoredProgramBody(t *testing.T) {
+	t.Parallel()
+
+	full := controlGrant()
+
+	for _, sql := range []string{
+		"CREATE PROCEDURE p() SHUTDOWN",
+		"CREATE DEFINER=`root`@`%` PROCEDURE p() BEGIN RESTART; END",
+		"create definer = 'a b'@'%' sql security definer procedure p() begin select 1; shutdown; end",
+		"CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO SHUTDOWN",
+		"CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW RESTART",
+		"SELECT 1; CREATE FUNCTION f() RETURNS INT BEGIN SHUTDOWN; RETURN 1; END",
+		"PREPARE s FROM 'CREATE PROCEDURE p() SHUTDOWN'",
+	} {
+		require.ErrorIs(t, ValidateMySQLQuery(sql, full), ErrMySQLPatternBlocked, sql)
+	}
+
+	for _, sql := range []string{
+		"CREATE PROCEDURE p() BEGIN ALTER USER CURRENT_USER() IDENTIFIED BY 'x'; END",
+		"CREATE PROCEDURE p() BEGIN CREATE USER u IDENTIFIED BY 'x'; END",
+		"CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO GRANT ALL ON *.* TO u IDENTIFIED BY 'x'",
+	} {
+		require.ErrorIs(t, ValidateMySQLQuery(sql, full), ErrPasswordChangeBlocked, sql)
+	}
+
+	// Positive controls: a body without them, and the anchored rules left as
+	// they were outside a stored program.
+	for _, sql := range []string{
+		"CREATE PROCEDURE p() SELECT 1",
+		"CREATE PROCEDURE p() BEGIN SELECT restart_count FROM t; END",
+		"CREATE TABLE t (id INT)",
+		"SELECT restart FROM t",
+		"SELECT name AS n FROM t",
+	} {
+		require.NoError(t, ValidateMySQLQuery(sql, full), sql)
+	}
+}

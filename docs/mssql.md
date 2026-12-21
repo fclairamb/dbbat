@@ -625,8 +625,10 @@ act on the whole instance, not on the database a grant is scoped to.
   `shared.ErrMSSQLPatternBlocked` (`mssqlBlockedStatements`);
 - `DBCC` under `read_only` (`ErrReadOnlyViolation`) and `block_ddl`
   (`ErrDDLBlocked`), except the subcommands that only read: `SHOW_STATISTICS`,
-  `USEROPTIONS`, `SQLPERF`, `INPUTBUFFER` and `OPENTRAN`. Full write allows every
-  `DBCC`.
+  `USEROPTIONS`, `SQLPERF`, `INPUTBUFFER` and `OPENTRAN`. `SQLPERF` with a
+  `CLEAR` argument (`DBCC SQLPERF('sys.dm_os_wait_stats', CLEAR)`) resets
+  instance-wide statistics and is refused like an administrative `DBCC`. Full
+  write allows every `DBCC`.
 
 The verbs only count where a statement starts (`mssqlAtStatementStart`), so a
 column, alias or table named `shutdown` stays a read. T-SQL needs no separator,
@@ -635,7 +637,11 @@ statement start only behind an operator, a `,`, a `(` or a word that expects an
 operand or a name (`SELECT`, `AS`, `FROM`, `WHERE`, `AND`, `SET`, `EXEC`, …).
 Anywhere else it counts, which fails closed: `SELECT 1 shutdown` is refused, as
 SQL Server (where the three verbs are reserved) reads it as two statements.
-Literals, comments, bracketed identifiers, variables and qualified names are
+`SHUTDOWN` and `RECONFIGURE` also count right behind `AS`: that `AS` closes the
+header of a stored program (`CREATE PROCEDURE p AS SHUTDOWN`, `CREATE TRIGGER tr
+ON DATABASE FOR CREATE_TABLE AS RECONFIGURE`), whose body a later `EXEC p` or the
+event runs. Both words are reserved, so `SELECT a AS shutdown` is not valid
+T-SQL anyway (`AS [shutdown]` stays allowed). Literals, comments, bracketed identifiers, variables and qualified names are
 stepped over, and the check runs on every dynamic payload (`EXEC('SHUTDOWN')`,
 `sp_executesql N'DBCC …'`).
 
