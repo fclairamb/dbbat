@@ -5,8 +5,15 @@
 
 ### Bug Fixes
 
+* **security:** fixes from the 2026-12-21 security scan ([#615](https://github.com/fclairamb/dbbat/issues/615)) ([b6b24f8](https://github.com/fclairamb/dbbat/commit/b6b24f8d530650a86006a146e2b593151dddefd9)):
+  * approval patterns now match the payload of dynamic SQL (`EXEC('…')`, `sp_executesql`, `EXECUTE IMMEDIATE`, `DBMS_SQL.PARSE`, `PREPARE … FROM '…'`, PostgreSQL `DO` bodies); a `DO` body dbbat can't read is held
+  * Oracle: queries passed as strings (`OPEN … FOR <string>`, `DBMS_XMLGEN`/`DBMS_XMLQUERY`) go through the always-blocked list, and unreadable ones count as opaque dynamic SQL for `block_opaque_dynamic_sql`; row bytes can no longer fake an end of fetch
+  * removing the `connector` role (or deleting the account) now ends its live sessions within 2 seconds, with the termination reason `connector_role_removed`
+  * device codes and login-exchange codes are stored hashed; device authorizations and logins pending during the upgrade must be started again
+  * always-blocked words are caught inside stored program bodies (SQL Server `SHUTDOWN`/`RECONFIGURE` after `AS`, `DBCC SQLPERF(…, CLEAR)` under `read_only`/`block_ddl`; MySQL `SHUTDOWN`, `RESTART` and password changes in `CREATE PROCEDURE|FUNCTION|TRIGGER|EVENT`)
+  * statements cut at 8 KB by the MongoDB and SQL Server proxies are flagged as truncated in the UI, the API, the stream events and Slack
+  * `dbbat dump decode` escapes control bytes and invalid UTF-8
 * **deps:** update module github.com/go-mysql-org/go-mysql to v1.17.1 ([#612](https://github.com/fclairamb/dbbat/issues/612)) ([2dc4399](https://github.com/fclairamb/dbbat/commit/2dc4399a0871d3374d9b03ac129845c030b2e355))
-* **security:** close approval-hold, Oracle dynamic SQL and session gaps from the 2026-12-21 scan ([#615](https://github.com/fclairamb/dbbat/issues/615)) ([b6b24f8](https://github.com/fclairamb/dbbat/commit/b6b24f8d530650a86006a146e2b593151dddefd9))
 
 ## [0.39.0](https://github.com/fclairamb/dbbat/compare/v0.38.0...v0.39.0) (2026-12-17)
 
