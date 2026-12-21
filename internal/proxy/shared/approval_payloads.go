@@ -9,8 +9,8 @@ import "strings"
 // MySQL escapes undone), and the code of a PostgreSQL DO statement.
 //
 // readable is false when a payload was found but could not be read — a DO
-// body that does not lex, or a DO code string dbbat does not decode (E'' with
-// backslash escapes, U&'', a continued literal). The caller holds such a
+// body that does not lex, or a DO code string dbbat does not decode (`E'…'` with
+// backslash escapes, `U&'…'`, a continued literal). The caller holds such a
 // statement: what it would run is unknown.
 //
 // Opaque dynamic SQL (`EXEC(@v)`) has no payload to return and is matched as
@@ -78,7 +78,8 @@ func postgresDOBodies(sql string) ([]string, bool) {
 // comment-stripped statement. isDO reports the statement is a DO; ok that its
 // code string was decoded: a dollar quote, or a plain (or E) literal without
 // backslash escapes and in a single segment. Anything else fails closed.
-func postgresDOCode(stmt string) (code string, isDO, ok bool) {
+// It returns the code, isDO and ok, in that order.
+func postgresDOCode(stmt string) (string, bool, bool) {
 	s := strings.TrimSpace(stmt)
 	if len(s) < 2 || !strings.EqualFold(s[:2], "DO") || (len(s) > 2 && isPGIdentByte(s[2])) {
 		return "", false, false
@@ -96,7 +97,7 @@ func postgresDOCode(stmt string) (code string, isDO, ok bool) {
 		return "", true, false
 	}
 
-	code, ok = pgCodeString(s, i)
+	code, ok := pgCodeString(s, i)
 
 	return code, true, ok
 }
