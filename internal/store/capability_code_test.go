@@ -74,8 +74,9 @@ func TestLoginExchangeCodeIsNotStoredInClear(t *testing.T) {
 	assert.NotEqual(t, code, stored)
 	assert.NotContains(t, stored, code)
 
-	_, _, _, err := s.ConsumeLoginExchange(ctx, stored)
+	_, _, replayed, err := s.ConsumeLoginExchange(ctx, stored)
 	require.ErrorIs(t, err, ErrLoginExchangeNotFound)
+	assert.Nil(t, replayed)
 
 	gotUID, gotUser, encrypted, err := s.ConsumeLoginExchange(ctx, code)
 	require.NoError(t, err)
