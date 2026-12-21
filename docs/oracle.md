@@ -496,9 +496,13 @@ statement gate in `session.go`) reach it, so one function covers all of them.
 | …followed by `USING …` (bind values, not statement text) | same |
 | an all-literal concatenation — `EXECUTE IMMEDIATE 'DELETE ' \|\| 'FROM t'` | operands folded, then the joined text is checked |
 | `DBMS_SQL.PARSE(c, '<literal>', …)`, positional or `statement => …`, `SYS.`-qualified | same |
-| `EXECUTE IMMEDIATE v_stmt`, `'DELETE FROM ' \|\| v_tab`, `DBMS_SQL.PARSE(c, v_stmt, …)` | **refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only** (`shared.ErrDynamicSQLOpaque`) — see below |
+| `OPEN rc FOR '<literal>'` (or an all-literal concatenation, `USING …` allowed), the cursor bare, `:bind`, qualified or quoted | same |
+| `DBMS_XMLGEN.GETXML('<literal>')`, `GETXMLTYPE`, `NEWCONTEXT`, `NEWCONTEXTFROMHIERARCHY`, and the same `DBMS_XMLQUERY` functions — callable from a plain `SELECT`, first argument positional or named | same |
+| `OPEN rc FOR SELECT …` and `DBMS_XMLGEN.GETXML(CURSOR(SELECT …))` | not dynamic: the query is plain text of the statement and is checked as such |
+| `EXECUTE IMMEDIATE v_stmt`, `'DELETE FROM ' \|\| v_tab`, `DBMS_SQL.PARSE(c, v_stmt, …)`, `OPEN rc FOR v_stmt`, `DBMS_XMLGEN.GETXML(col)` (a column, variable or context handle) | **refused under `read_only`/`block_ddl`/`block_opaque_dynamic_sql` only** (`shared.ErrDynamicSQLOpaque`) — see below |
 | dynamic SQL nested inside dynamic SQL, an unterminated literal, a `DBMS_SQL.PARSE` whose statement argument cannot be located | **refused** whatever the grant says (`shared.ErrDynamicSQLNotCheckable`) |
 | a **stored procedure or function body** that builds SQL | out of scope: dbbat sees the call, never the body |
+| Java stored procedures, and any package other than `DBMS_SQL.PARSE` and the XML functions above that takes a query as text | out of scope: not read as dynamic SQL; the always-blocked list sees only their literals |
 
 A benign payload stays allowed — `BEGIN EXECUTE IMMEDIATE 'SELECT 1 FROM DUAL';
 END;` runs under a read-only grant — because this is not a blanket refusal of
