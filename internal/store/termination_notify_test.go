@@ -60,7 +60,9 @@ func TestNotifyTermination_ExcludedReasonsNeverFire(t *testing.T) {
 
 	user, db := createTestUserAndDatabase(t, ctx, s, "excluded")
 
-	for _, reason := range []string{TerminationGrantRevoked, TerminationGrantExpired, TerminationInstanceLost} {
+	for _, reason := range []string{
+		TerminationGrantRevoked, TerminationConnectorRoleRemoved, TerminationGrantExpired, TerminationInstanceLost,
+	} {
 		conn, err := s.CreateConnection(ctx, user.UID, db.UID, "10.0.0.9")
 		require.NoError(t, err)
 
