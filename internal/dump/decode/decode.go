@@ -148,7 +148,7 @@ func File(path string, opts Options, out io.Writer) error {
 		return err
 	}
 
-	if _, err := fmt.Fprintf(out, "# %s session %s\n", header.Protocol, header.SessionID); err != nil {
+	if _, err := fmt.Fprintf(out, "# %s session %s\n", sanitize(header.Protocol), sanitize(header.SessionID)); err != nil {
 		return fmt.Errorf("write trace: %w", err)
 	}
 
