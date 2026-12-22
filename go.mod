@@ -43,7 +43,7 @@ require (
 	github.com/urfave/cli/v3 v3.16.1
 	github.com/xdg-go/scram v1.4.1
 	go.mongodb.org/mongo-driver/v2 v2.11.0
-	gocloud.dev v0.50.0
+	gocloud.dev v0.51.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/text v0.45.0
