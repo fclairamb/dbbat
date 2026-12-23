@@ -474,6 +474,8 @@ github.com/parquet-go/parquet-go v0.33.1 h1:W6odBU4/XiW287/md5oOWxmxsESH66p07HA6
 github.com/parquet-go/parquet-go v0.33.1/go.mod h1:CvZweFp88xdICfRXwdgHcVX/nEk5n1z2qBbFtptgFpk=
 github.com/parquet-go/parquet-go v0.34.0 h1:4+1qsXb+zoUgoccB1DUeNzwAvIjbd5ldFRFfzPZ9wSA=
 github.com/parquet-go/parquet-go v0.34.0/go.mod h1:WY6b8cR8sEuGtkGjJsOhykJE5m+JyXr4h2L0ySGBNTU=
+github.com/parquet-go/parquet-go v0.34.1 h1:X5+hOkPhDm0S5cxz4KzxAqjCeRoUq8a+W9Iqz+ygmm8=
+github.com/parquet-go/parquet-go v0.34.1/go.mod h1:WY6b8cR8sEuGtkGjJsOhykJE5m+JyXr4h2L0ySGBNTU=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
 github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/pierrec/lz4/v4 v4.1.33 h1:GjG1TJ1V4IzKP8L96muuuDNpTwd7D+l2ccXrjAbe014=
