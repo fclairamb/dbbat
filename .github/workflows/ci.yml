@@ -203,7 +203,7 @@ jobs:
         run: go vet -tags capture ./...
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           files: coverage.out
         continue-on-error: true # Don't fail if codecov is not configured
