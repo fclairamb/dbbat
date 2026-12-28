@@ -55,6 +55,12 @@ var (
 	// `START TRANSACTION READ WRITE`, `SET tx_read_only = 0`, …).
 	ErrReadOnlyPinBypass = errors.New("read-only access is enforced by the server for this " +
 		"session and cannot be switched off")
+	// ErrMySQLUnsafeSQLMode — a client assigned sql_mode a value dbbat cannot
+	// prove keeps the server reading quotes the way dbbat does. Refused on every
+	// grant (see mysqlEntersUnsafeSQLMode).
+	ErrMySQLUnsafeSQLMode = errors.New("this sql_mode change is not permitted through the proxy: " +
+		"NO_BACKSLASH_ESCAPES, ANSI_QUOTES and the modes that include them (ANSI, ORACLE, …) change how the " +
+		"server parses statements, and any other value must be a plain list of known modes")
 )
 
 // Dynamic-SQL refusals. Both are about a statement whose real payload is a
@@ -1096,6 +1102,12 @@ func validateMySQLStatement(matchable string, grant *store.Grant) error {
 	// its password locks every other user out. Refused whatever the grant.
 	if mysqlPasswordChange.MatchString(matchable) {
 		return ErrPasswordChangeBlocked
+	}
+
+	// Every text check assumes the server's default lexing. The switch itself is
+	// still lexed under the current, safe mode, so dbbat reads it correctly.
+	if mysqlEntersUnsafeSQLMode(matchable) {
+		return ErrMySQLUnsafeSQLMode
 	}
 
 	storedProgram := mysqlStoredProgram.MatchString(matchable)

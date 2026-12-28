@@ -265,7 +265,25 @@ and `\_` keep their backslash; any other `\X` is `X`), so the checked text is
 the statement the server prepares. Copying the escaped byte instead read a
 leading `\t` (a tab, whitespace to the server) as a `t` glued to the first
 keyword, which no rule recognized. dbbat assumes backslash escapes are on, the
-server default; `NO_BACKSLASH_ESCAPES` is not followed.
+server default, and that `"` opens a string.
+
+Because every text check rests on those two assumptions, dbbat **refuses**, on
+every grant, a client `SET` that would change them (`ErrMySQLUnsafeSQLMode`):
+`NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` (a backslash does not escape inside a
+quoted identifier) and the combination modes that include it (`ANSI`, `ORACLE`,
+`MSSQL`, `DB2`, `MAXDB`, `POSTGRESQL`). `ORACLE` also enables anonymous
+`BEGIN … END` blocks on MariaDB.
+
+The rule is an allowlist, so it fails closed. An assigned value may be a plain
+string literal listing known harmless modes (`'STRICT_TRANS_TABLES'`, `''`), the
+session's current `@@sql_mode`, or a `CONCAT` of those, which is what Rails sends
+on connect. Anything else is refused: `DEFAULT`, a user variable, a numeric mask,
+a `?` parameter, `REPLACE(…)`, adjacent literals, a backslash in the literal. So
+the trailing `SET SQL_MODE=@OLD_SQL_MODE` of a `mysqldump` file is refused, and a
+client that needs `ANSI_QUOTES` cannot use the proxy with it.
+
+dbbat does not check the mode a session starts in: do not set the *upstream*
+server's own default `sql_mode` to one of the refused modes.
 
 | Form | Treatment |
 |------|-----------|
