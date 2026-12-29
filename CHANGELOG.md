@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.39.3](https://github.com/fclairamb/dbbat/compare/v0.39.2...v0.39.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/gin-gonic/gin to v1.13.0 ([#629](https://github.com/fclairamb/dbbat/issues/629)) ([a63eaf7](https://github.com/fclairamb/dbbat/commit/a63eaf723848bbcf313c911734d8b0f0f7fcf703))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.0 ([#628](https://github.com/fclairamb/dbbat/issues/628)) ([4b2cf10](https://github.com/fclairamb/dbbat/commit/4b2cf1026120d79deeb7712bebfc1087a61b4fb7))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.1 ([#630](https://github.com/fclairamb/dbbat/issues/630)) ([0b2cd57](https://github.com/fclairamb/dbbat/commit/0b2cd57de7d7fe58a97136bec3305915ff77a297))
+* **deps:** update module github.com/parquet-go/parquet-go to v0.34.1 ([#624](https://github.com/fclairamb/dbbat/issues/624)) ([7630792](https://github.com/fclairamb/dbbat/commit/7630792accf0c1081f13e96c4c9ecf1421245103))
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.0 ([#619](https://github.com/fclairamb/dbbat/issues/619)) ([5c810da](https://github.com/fclairamb/dbbat/commit/5c810da4b8e588949474c379e049f007920408c1))
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.1 ([#621](https://github.com/fclairamb/dbbat/issues/621)) ([87a9753](https://github.com/fclairamb/dbbat/commit/87a9753dfa27db8bb5468f20e033f31d7693d60e))
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.2 ([#625](https://github.com/fclairamb/dbbat/issues/625)) ([7c5f8de](https://github.com/fclairamb/dbbat/commit/7c5f8de8c322284e1576e6135777c29b0acb628d))
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.3 ([#627](https://github.com/fclairamb/dbbat/issues/627)) ([f2dcd84](https://github.com/fclairamb/dbbat/commit/f2dcd845748e6ff13afba26e343c17dafa8da69b))
+* **deps:** update module github.com/urfave/cli/v3 to v3.17.0 ([#631](https://github.com/fclairamb/dbbat/issues/631)) ([312265a](https://github.com/fclairamb/dbbat/commit/312265a39ad7dde83545ed524c18da9aa03415a9))
+* **deps:** update module github.com/urfave/cli/v3 to v3.17.1 ([#633](https://github.com/fclairamb/dbbat/issues/633)) ([25b3766](https://github.com/fclairamb/dbbat/commit/25b3766e691c4f62876350df5267ab17157bdeec))
+* **deps:** update module gocloud.dev to v0.51.0 ([#622](https://github.com/fclairamb/dbbat/issues/622)) ([a8528a2](https://github.com/fclairamb/dbbat/commit/a8528a2f78a319be0773fcf27fbc20602240d847))
+* refuse MySQL sql_mode switches that defeat the text controls ([#634](https://github.com/fclairamb/dbbat/issues/634)) ([d228bf9](https://github.com/fclairamb/dbbat/commit/d228bf9f1420c865b2f13c2bc277f2ddbb76650d))
+
 ## [0.39.2](https://github.com/fclairamb/dbbat/compare/v0.39.1...v0.39.2) (2026-12-21)
 
 
