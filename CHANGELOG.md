@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.39.3](https://github.com/fclairamb/dbbat/compare/v0.39.2...v0.39.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **mysql:** `sql_mode` changes that could hide a clause from `read_only` and the always-blocked statements are now refused on every grant. Only known harmless modes, the session's current `@@sql_mode` and a `CONCAT` of those are accepted. Clients can no longer set `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `ORACLE` or `DEFAULT`, and the final `SET SQL_MODE=@OLD_SQL_MODE` of a `mysqldump` file is refused ([#634](https://github.com/fclairamb/dbbat/issues/634)) ([d228bf9](https://github.com/fclairamb/dbbat/commit/d228bf9f1420c865b2f13c2bc277f2ddbb76650d))
+* **deps:** update gin to v1.13.0, pgx to v5.14.1, parquet-go to v0.34.1, urfave/cli to v3.17.1 and gocloud.dev to v0.51.0 ([#619](https://github.com/fclairamb/dbbat/issues/619), [#621](https://github.com/fclairamb/dbbat/issues/621), [#622](https://github.com/fclairamb/dbbat/issues/622), [#624](https://github.com/fclairamb/dbbat/issues/624), [#625](https://github.com/fclairamb/dbbat/issues/625), [#627](https://github.com/fclairamb/dbbat/issues/627), [#628](https://github.com/fclairamb/dbbat/issues/628), [#629](https://github.com/fclairamb/dbbat/issues/629), [#630](https://github.com/fclairamb/dbbat/issues/630), [#631](https://github.com/fclairamb/dbbat/issues/631), [#633](https://github.com/fclairamb/dbbat/issues/633)) ([5c810da](https://github.com/fclairamb/dbbat/commit/5c810da4b8e588949474c379e049f007920408c1), [87a9753](https://github.com/fclairamb/dbbat/commit/87a9753dfa27db8bb5468f20e033f31d7693d60e), [a8528a2](https://github.com/fclairamb/dbbat/commit/a8528a2f78a319be0773fcf27fbc20602240d847), [7630792](https://github.com/fclairamb/dbbat/commit/7630792accf0c1081f13e96c4c9ecf1421245103), [7c5f8de](https://github.com/fclairamb/dbbat/commit/7c5f8de8c322284e1576e6135777c29b0acb628d), [f2dcd84](https://github.com/fclairamb/dbbat/commit/f2dcd845748e6ff13afba26e343c17dafa8da69b), [4b2cf10](https://github.com/fclairamb/dbbat/commit/4b2cf1026120d79deeb7712bebfc1087a61b4fb7), [a63eaf7](https://github.com/fclairamb/dbbat/commit/a63eaf723848bbcf313c911734d8b0f0f7fcf703), [0b2cd57](https://github.com/fclairamb/dbbat/commit/0b2cd57de7d7fe58a97136bec3305915ff77a297), [312265a](https://github.com/fclairamb/dbbat/commit/312265a39ad7dde83545ed524c18da9aa03415a9), [25b3766](https://github.com/fclairamb/dbbat/commit/25b3766e691c4f62876350df5267ab17157bdeec))
+
 ## [0.39.2](https://github.com/fclairamb/dbbat/compare/v0.39.1...v0.39.2) (2026-12-21)
 
 
