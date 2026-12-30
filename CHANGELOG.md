@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.4](https://github.com/fclairamb/dbbat/compare/v0.39.3...v0.39.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/parquet-go/parquet-go to v0.34.2 ([#635](https://github.com/fclairamb/dbbat/issues/635)) ([6db8f9a](https://github.com/fclairamb/dbbat/commit/6db8f9ad5c07346e6b8df12ec0a0297a4ec012eb))
+
 ## [0.39.3](https://github.com/fclairamb/dbbat/compare/v0.39.2...v0.39.3) (2026-12-29)
 
 
